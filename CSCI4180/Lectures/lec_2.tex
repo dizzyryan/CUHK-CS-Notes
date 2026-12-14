@@ -1,0 +1,316 @@
+\chapter{Big Data Computation}
+
+\section{Hadoop}
+\textbf{Big data} refers to datasets that conventional tools cannot capture, store, or process within an acceptable time. There is no fixed size threshold. A dataset of several terabytes may be manageable for an overnight batch job but too large for an interactive query using the same hardware.
+
+Two problems arise when work spans hundreds or thousands of machines.
+\begin{itemize}[nosep]
+  \item \textbf{Failures during computation.} As the number of disks increases, so does the chance that at least one fails during a long job. The system must protect the inputs and recover lost work.
+  \item \textbf{Data dependencies.} Workers can count words in separate documents independently, but the final count for each word depends on every document that contains it. The system must bring those partial counts together without losing or duplicating contributions.
+\end{itemize}
+
+\textbf{Hadoop} runs on clusters of physical or virtual machines. A machine can both store data and execute tasks. Three components work together.
+\begin{itemize}[nosep]
+  \item The \textbf{Hadoop Distributed File System (HDFS)} stores files across machines and replicates blocks so that data remains available after a failure.
+  \item \textbf{MapReduce} processes records in parallel and combines intermediate results.
+  \item \textbf{YARN} allocates cluster resources to applications, including MapReduce jobs.
+\end{itemize}
+
+\section{MapReduce}
+A client submits a \textbf{job} by specifying the input, program, and configuration. The \textbf{MapReduce programming model} uses two functions over key-value pairs. The framework handles parallel execution, I/O scheduling, data transfer, progress monitoring, and retries.
+\[
+  \begin{aligned}
+    \operatorname{map}(k_1,v_1) &\longrightarrow \operatorname{list}(k_2,v_2) \\
+    \operatorname{reduce}\bigl(k_2,\operatorname{list}(v_2)\bigr)
+      &\longrightarrow \operatorname{list}(k_3,v_3)
+  \end{aligned}
+\]
+\begin{enumerate}[nosep]
+  \item \textbf{Map.} For each input record, emit zero or more intermediate pairs. Choose \(k_2\) so that records that need to be processed together share a key.
+  \item \textbf{Shuffle and sort.} Hadoop routes each pair to its assigned reducer, sorts the intermediate keys within each partition, and groups the values for each key.
+  \item \textbf{Reduce.} For each key, iterate over its values and emit zero or more output pairs.
+\end{enumerate}
+The mapper and reducer must agree on the types of \(k_2\) and \(v_2\). The reducer receives all values for a key, including duplicates. Its output types may differ.
+
+\subsection{Word Count}
+Suppose each input record contains a document name and the document's text. The goal is to count each word across \emph{all} documents. Using the word as the key brings its occurrences together even when the documents reside on different machines. Using the document name instead would group the counts by document.
+
+\begin{lstlisting}[language=iJava]
+map(String key, String value) 
+  // key: document name
+  // value: document content
+  for each word w in value:
+    emit(w, "1")
+
+reduce(String key, Iterator values)
+  // key: a word
+  // values: a list of counts
+  int result = 0
+  for each v in values:
+    result += ParseInt(v)
+  emit(key, AsString(result))
+\end{lstlisting}
+
+\subsubsection{Tracing Two Documents Through the Job}
+Let mapper \(M_1\) read \emph{red red} and mapper \(M_2\) read \emph{red blue}. Assume that the partitioner assigns \emph{blue} to reducer \(R_0\) and \emph{red} to \(R_1\). Initially, no local aggregation takes place.
+
+\begin{center}
+  \renewcommand{\arraystretch}{1.2}
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    Stage & Worker & Result \\
+    \midrule
+    Map & \(M_1\) & \((\text{red},1),\,(\text{red},1)\) \\
+        & \(M_2\) & \((\text{red},1),\,(\text{blue},1)\) \\
+    \midrule
+    Shuffle and sort & \(R_0\) & \((\text{blue},[1])\) \\
+                     & \(R_1\) & \((\text{red},[1,1,1])\) \\
+    \midrule
+    Reduce & \(R_0\) & \((\text{blue},1)\) \\
+           & \(R_1\) & \((\text{red},3)\) \\
+    \bottomrule
+  \end{tabular}
+\end{center}
+
+\subsubsection{Five Properties of Word Count}
+\begin{enumerate}
+  \item \textbf{The same key always reaches the same reducer.} If \(M_1\) and \(M_2\) sent \emph{red} to different reducers, the job would produce two partial counts, \(2\) and \(1\). A consistent partitioner produces a single total of \(3\).
+
+  \item \textbf{Each occurrence contributes exactly once.} The two identical pairs from \(M_1\) represent two real occurrences, so both count. If Hadoop retries \(M_1\), each reducer uses the output of one successful attempt for that map task. Counting both attempts would incorrectly give \(5\) for \emph{red}. This guarantee concerns the job's data flow. A task can execute more than once.
+
+  \item \textbf{Shuffle can overlap with mapping.} While \(M_2\) is running, \(R_1\) can already fetch and merge \(M_1\)'s output. It cannot finalize the count because \(M_2\) may contribute another occurrence. The user-defined \texttt{reduce} function runs after the reducer has collected its partition from every map task.
+
+  \item \textbf{Keys are sorted within each reducer.} Hadoop uses the configured key comparator. The order of values for one key is generally unspecified. Separate output files need not be globally ordered.
+
+  \item \textbf{Local aggregation can reduce traffic.} If \(M_1\) emits \((\text{red},2)\) once, \(R_1\) sums \([2,1]\) instead of \([1,1,1]\). The result is still \(3\), with one fewer pair to transfer.
+\end{enumerate}
+
+\subsection{Implementation and Execution}
+MapReduce can run on commodity machines with ordinary processors, local disks, and network links. In the original design, a \textbf{master} assigns tasks and tracks their progress. \textbf{Workers} run tasks and report their status. A worker can execute several tasks over the lifetime of a job.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.67\linewidth]{Figure/execution_overview.png}
+\end{figure}
+
+\begin{enumerate}[itemsep=2pt,parsep=0pt]
+  \item The user program starts the master and worker processes in the original execution model.
+  \item The master assigns map and reduce tasks to available workers. The figure shows five input splits, three map workers, and two reduce workers.
+  \item A map worker reads its assigned split and calls \texttt{map} once for each record.
+  \item The worker buffers intermediate pairs, partitions them by destination reducer, and writes sorted partitions to local disk. It reports where these partitions can be fetched.
+  \item Each reducer fetches its partition from every mapper. It merges the sorted runs as they arrive, groups equal keys, and calls \texttt{reduce} once per group.
+  \item Each reducer normally writes a separate output file to the distributed file system. In Hadoop, the input and final output usually reside in HDFS.
+\end{enumerate}
+
+\subsubsection{Input Splits and Data Locality}
+An \textbf{HDFS block} is a unit of file storage. An \textbf{input split} describes a logical portion of the input assigned to one map task. A split usually contains many records. The input format determines split boundaries and how to read complete records.
+
+For a splittable \(300\,\mathrm{MB}\) file with \(128\,\mathrm{MB}\) blocks, a typical layout gives three splits of \(128\), \(128\), and \(44\,\mathrm{MB}\). This gives three map tasks, even if only two workers are available. An unsplittable compressed file may require one map task despite spanning several blocks.
+
+\textbf{Split size} trades parallelism against overhead. Large splits can leave workers idle. Very small splits increase task startup and scheduling costs. A block-sized split is a useful starting point because a single machine often holds the whole input range.
+
+\textbf{Data locality} means scheduling a map task on a node holding a replica of its input, or on a nearby node in the same rack. Moving the computation saves network traffic. Reducers usually need partitions from many machines, so placing a reducer near any one mapper helps less.
+
+\subsection{Partitioner and Combiner}
+A \textbf{partitioner} decides \emph{where} each intermediate pair goes. With \(R>0\) reducers, a common rule for a nonnegative hash \(H(k)\) is
+\[
+  p(k)=H(k)\bmod R,\qquad p(k)\in\{0,\ldots,R-1\}.
+\]
+All keys in the same group must reach the same reducer. Different keys may share a partition. For example, if \(R=2\), keys with hash values \(3\) and \(7\) both go to reducer \(1\), which still processes them as separate groups.
+
+With one reducer, every mapper sends all its output to one task. With \(R\) reducers, each mapper divides its output into \(R\) partitions. Reducer \(i\) fetches partition \(i\) from every mapper. More reducers allow groups to run in parallel, but a very frequent key can still overload one reducer.
+
+A \textbf{combiner} decides \emph{how much} data needs to cross the network. It performs local aggregation on intermediate pairs, for example when a mapper spills its buffer to disk. Hadoop can run it zero, one, or several times. The result must remain correct under any grouping of partial results.
+
+\begin{eg}[When a combiner is safe]
+  Word count can use addition for both combining and reducing because partial sums can be added in any order. A simple average of averages can give the wrong answer. Suppose one mapper sees \([2,4]\) and another sees \([12]\). Their means are \(3\) and \(12\), so averaging them gives \(7.5\). The actual mean is \(6\).
+
+  Emit \((\text{sum},\text{count})\) pairs instead. The combiner produces \((6,2)\) and \((12,1)\). The reducer adds the two sums and the two counts separately, then computes \((6+12)/(2+1)=6\).
+\end{eg}
+
+\subsection{Fault Recovery}
+A map task's input already exists in HDFS. Hadoop usually keeps its temporary output on local disk to avoid replicating data that it can recompute. The cost is that a completed map task may need to run again.
+
+Suppose a map worker fails after reducer \(R_0\) has fetched its partition but before \(R_1\) has fetched its own. Hadoop can rerun the affected map task on another node using an input replica. \(R_1\) fetches the replacement output. Unaffected map tasks need no restart. If a reduce task fails, its replacement can fetch the map outputs again. Once committed to HDFS, final results survive the loss of a worker as long as a healthy replica of each block remains.
+
+\subsection{Other Applications}
+\begin{center}
+  \renewcommand{\arraystretch}{1.3}
+  \begin{tabular}{@{}p{0.22\linewidth}p{0.32\linewidth}p{0.39\linewidth}@{}}
+    \toprule
+    Application & Mapper output & Reducer action \\
+    \midrule
+    Distributed grep & A line matching the pattern & Copy each match unchanged. A map-only job often suffices. \\
+    URL access counts & \((\text{URL},1)\) per request & Sum the counts for each URL. \\
+    Reverse link graph & \((\text{target},\text{source})\) per link & List the pages linking to each target. \\
+    Term vector per host & \((\text{host},\text{term vector})\) per document & Sum the frequencies of each term across the host's documents. \\
+    Inverted index & \((\text{word},\text{document ID})\) & List distinct document IDs containing each word. \\
+    Distributed sort & \((\text{key},\text{record})\) & Emit records in key order. Use ordered, disjoint key ranges for a global sort. \\
+    \bottomrule
+  \end{tabular}
+\end{center}
+
+\section{Hadoop Distributed File System (HDFS)}
+\subsection{Design Goals}
+A local file system manages storage attached to one machine. HDFS presents disks on many networked machines as a single directory tree. It must locate blocks, transfer data across the network, and keep files accessible when disks, machines, or network links fail.
+
+\begin{itemize}
+  \item \textbf{Large files and streaming access.} Batch jobs often scan hundreds of megabytes, gigabytes, or terabytes at a time. Sustained throughput matters more than the delay before the first byte arrives. HDFS is a poor fit for frequent, low-latency random reads.
+  \item \textbf{Simple consistency model.} The usual pattern is \emph{write once, read many times}. A file has one writer at a time. HDFS supports appending and truncating files but rules out arbitrary in-place updates. This simplifies coordination among replicas.
+  \item \textbf{Commodity hardware.} Failures are routine in a large cluster. HDFS detects missing or damaged replicas and creates replacements on healthy nodes. The software can run across different hardware and operating systems.
+  \item \textbf{Computation near the data.} HDFS exposes block locations so a framework can schedule tasks near the data. Sending a small program to a machine holding a large block is often cheaper than transferring that block over the network.
+\end{itemize}
+
+\subsection{Architecture and Namespace}
+The NameNode and DataNodes are \textbf{daemons}, background processes that provide services. A machine may run a DataNode alongside a computation worker.
+\begin{itemize}
+  \item The \textbf{NameNode} manages metadata. It maintains the hierarchy of files and directories, checks permissions, maps files to ordered lists of blocks, and tracks the DataNodes that hold each replica. It also decides where to place new replicas.
+  \item Each \textbf{DataNode} stores blocks on its local disks, serves client reads and writes, and creates, copies, or deletes replicas as directed by the NameNode.
+\end{itemize}
+
+A client asks the NameNode \emph{where} to find the data, then transfers the file contents directly to or from DataNodes. Many clients can therefore transfer data in parallel without routing every byte through the NameNode. Metadata operations can still become a bottleneck.
+
+HDFS supports creating, deleting, moving, and renaming files, as well as permissions and directory quotas. It lacks hard and symbolic links.
+
+\subsection{Block Size and the Small-File Problem}
+For an ordinary file of size \(S\) and block size \(B\), the number of blocks is \(\lceil S/B\rceil\). With the common default of \(128\,\mathrm{MB}\), a \(130\,\mathrm{MB}\) file occupies one full block and a \(2\,\mathrm{MB}\) final block. The last block uses only the storage needed for its contents and associated overhead.
+
+A large block lets a disk transfer more data after each seek and reduces the number of block locations the NameNode must track. The benefit depends on file size. One \(128\,\mathrm{MB}\) file needs one block, whereas 128 separate \(1\,\mathrm{MB}\) files need 128 file entries and 128 blocks. The data volume is identical, but the small files require more metadata and more open operations.
+
+\subsection{Data Replication}
+The \textbf{replication factor} \(r\) is the target number of copies of each block, including the original. Both block size and replication factor are configurable per file. Replication trades storage space and write traffic for availability and a wider choice of locations for reads.
+
+\begin{eg}[Blocks, replicas, and storage]
+  With \(128\,\mathrm{MB}\) blocks and \(r=3\), a \(130\,\mathrm{MB}\) file has two logical blocks and six block replicas. Ignoring checksums and metadata, the replicas occupy
+  \[
+    3(128+2)\,\mathrm{MB}=390\,\mathrm{MB}.
+  \]
+  A job reading the file once reads \(130\,\mathrm{MB}\) of file data. It selects one healthy replica per block. Replication does not triple the number of input records or map tasks.
+\end{eg}
+
+\subsubsection{Rack-Aware Placement}
+Machines in one rack often share a switch or power supply. Three copies on three nodes in that rack protect against a single disk or node failure, but a rack outage can make all three copies unavailable.
+
+With the default factor of three and a writer running on a DataNode, HDFS typically places the first replica on the writer's node, the second on another rack, and the third on a different node in that second rack.
+\[
+  \underbrace{D_1}_{\text{rack A}}
+  \longrightarrow
+  \underbrace{D_2\longrightarrow D_3}_{\text{rack B}}
+\]
+An alternative places two copies on the local rack and one on the remote rack. Either arrangement tolerates the loss of one rack and allows a pipeline to cross racks once. Placing all three copies on separate racks would protect against more rack failures but require two transfers between racks.
+
+\subsection{Communication and Failure Detection}
+HDFS communicates over TCP/IP. A \textbf{remote procedure call (RPC)} lets a process invoke an operation on another machine. In the usual metadata exchange, clients and DataNodes initiate RPCs to the NameNode. The NameNode can return instructions in its replies.
+
+\begin{itemize}
+  \item A \textbf{heartbeat} tells the NameNode that a DataNode is reachable. A long timeout delays failure detection. A short timeout can mistake a temporary network delay for a failure. Sending heartbeats more frequently also increases control traffic.
+  \item A \textbf{block report} identifies the replicas on a DataNode. The NameNode uses these reports to build and update its view of block locations. A node can still send heartbeats after one of its disks fails, so a heartbeat alone cannot establish that all its blocks are healthy.
+\end{itemize}
+
+\subsection{Recovering from a Lost Replica}
+Suppose \(D_2\) becomes unreachable in the example above. Once the timeout expires, the NameNode marks \(D_2\) as dead and stops directing new reads to it. The block now has two available copies, below its target of three. The NameNode chooses a healthy source and a new destination, then instructs a DataNode to copy the block. The data travels between DataNodes. If every replica has been lost, HDFS cannot reconstruct the block by replication alone.
+
+\subsection{Robustness}
+Different failures require different recovery mechanisms.
+\begin{itemize}
+  \item \textbf{Re-replication} replaces missing or corrupt replicas to restore the target replication factor.
+  \item \textbf{Rebalancing} moves existing replicas to even out disk utilization. For example, after adding empty machines to a nearly full cluster, the balancer can redistribute data even when every block already has enough copies.
+  \item \textbf{Checksums} detect corruption within a block. A client verifies data as it reads. If a checksum fails, the client can report the bad replica and read from another DataNode.
+  \item \textbf{NameNode high availability} protects access to metadata. In the original single-NameNode design, failure could make files inaccessible even when every block survived. Recovery required manual intervention. A high-availability deployment keeps a standby up to date so that it can take over.
+  \item \textbf{Snapshots} preserve a read-only view of a directory at a point in time. They can recover a file deleted by mistake. Replication alone cannot undo a deletion because the file system applies it to all copies. A snapshot shares underlying blocks, so it cannot recover a block whose replicas are all lost.
+\end{itemize}
+
+\subsection{HDFS Read}
+\begin{enumerate}
+  \item The application calls \texttt{open()} on the file system object.
+  \item The client library asks the NameNode for the locations of the first few blocks using RPC. The NameNode returns candidate replicas for each block, ordered by proximity. The client library returns an input stream to the application.
+  \item The application calls \texttt{read()}. The stream connects to a nearby DataNode holding the first block.
+  \item Repeated reads stream data directly from that DataNode. If the connection fails or a checksum is invalid, the stream tries another replica of the same block and resumes at the required position.
+  \item At a block boundary, the stream selects a DataNode for the next block. It requests more block locations from the NameNode as needed.
+  \item The application calls \texttt{close()} to release the stream's resources.
+\end{enumerate}
+
+\subsubsection{How HDFS Chooses a Nearby Replica}
+HDFS estimates network distance by counting edges on the path between two nodes in a configured topology tree. For a tree with data center, rack, and node levels,
+\[
+  d =
+  \begin{cases}
+    0 & \text{same node},\\
+    2 & \text{different nodes in the same rack},\\
+    4 & \text{different racks in the same data center},\\
+    6 & \text{different data centers}.
+  \end{cases}
+\]
+For example, two nodes on different racks in one data center are four edges apart. The path goes up to the first rack, up to the data center, down to the second rack, and down to the destination. A client can read across racks whenever no usable nearby replica exists, even if its own rack is healthy.
+
+\subsection{HDFS Write}
+\begin{enumerate}
+  \item The application calls \texttt{create()} on the file system object.
+  \item The client library sends an RPC to the NameNode, which checks the request and creates a file entry in the namespace. The client library returns an output stream.
+  \item As the application writes, the stream divides the data into \textbf{packets} and adds them to a \textbf{data queue}. A block contains many packets, so transmission can begin before the block is full.
+  \item For each new block, the NameNode chooses the target DataNodes. The client sends packets to the first node. Each node stores the data and forwards it to the next node in the pipeline.
+  \[
+    \begin{aligned}
+      \text{Data}\qquad &\text{Client}\longrightarrow D_1\longrightarrow D_2\longrightarrow D_3\\
+      \text{Acknowledgments}\qquad &\text{Client}\longleftarrow D_1\longleftarrow D_2\longleftarrow D_3
+    \end{aligned}
+  \]
+  \item The client keeps sent packets in an \textbf{acknowledgment queue}. It removes a packet only after all DataNodes in the current pipeline have acknowledged it.
+  \item When the application calls \texttt{close()}, the stream sends the remaining packets and waits for outstanding acknowledgments.
+  \item The client contacts the NameNode to complete the file. The NameNode checks that the blocks meet the required conditions for completion.
+\end{enumerate}
+
+\textbf{Failure during a write.} Suppose the client has acknowledgments through packet 7, but packets 8 and 9 are outstanding when \(D_2\) fails. The client can rebuild the pipeline without the failed node and retransmit the outstanding packets. The acknowledgment queue identifies which packets still need confirmation. HDFS can restore the target replica count separately.
+
+\begin{remark}[Pipeline versus dispatch]
+  Suppose a client writes \(S\) bytes with three replicas. Each link has full-duplex bandwidth \(B\) bytes per second. Assume the disks can keep up and ignore startup and acknowledgment delays.
+
+  With \textbf{dispatch}, the client sends three copies directly. If the three transfers share the same uplink equally, each gets \(B/3\) bytes per second. The transfer takes \(S/(B/3)=3S/B\) seconds. Direct acknowledgments make it easier to retry one failed destination independently.
+
+  With \textbf{pipelining}, the client sends one copy. While \(D_1\) receives packet 2, it can forward packet 1 to \(D_2\). Once the pipeline fills, the links work concurrently and the total time approaches \(S/B\) for a large transfer. A slow node can limit the whole pipeline, and a failure may require rebuilding it.
+
+  For \(S=120\,\mathrm{MB}\) and \(B=60\,\mathrm{MB/s}\), dispatch takes about \(6\) seconds and pipelining about \(2\) seconds. Both send three copies' worth of data across the links in total. Pipelining reduces the load on the client's uplink.
+\end{remark}
+
+\subsubsection{Visibility and Durability}
+A packet acknowledgment does not guarantee that the bytes have reached persistent storage. For a replicated HDFS file, \texttt{hflush()} makes data written so far visible to new readers. Ordinary \texttt{flush()} alone gives no such guarantee. The stronger \texttt{hsync()} also asks the DataNodes to flush the data to their storage devices, which may have their own caches. Frequent synchronization reduces the amount of data at risk after a crash but makes the writer wait more often.
+
+\section{Yet Another Resource Negotiator (YARN)}
+\subsection{Why Hadoop Separated Resource Management}
+In Hadoop~1, MapReduce used a master--worker architecture. A single \textbf{JobTracker} had two responsibilities.
+\begin{itemize}[nosep]
+  \item \textbf{Cluster resource management.} It tracked which worker nodes were available, how many task slots they had, and which slots were occupied.
+  \item \textbf{Job management.} It divided each job into tasks, scheduled them on workers, monitored progress, and rescheduled failed tasks.
+\end{itemize}
+
+Each worker ran a \textbf{TaskTracker} that launched and stopped tasks and reported status to the JobTracker. Resource allocation was tied to the MapReduce execution model. Other processing frameworks could not easily share the same pool of resources through that scheduler.
+
+Hadoop~2 introduced \textbf{YARN} to separate cluster-wide resource allocation from the scheduling and monitoring of each application. MapReduce, Spark, and Tez can share a cluster while choosing how to execute their own work. The framework normally interacts with YARN on behalf of user code.
+
+\subsection{YARN Components}
+\begin{center}
+  \renewcommand{\arraystretch}{1.3}
+  \begin{tabular}{@{}p{0.25\linewidth}p{0.22\linewidth}p{0.46\linewidth}@{}}
+    \toprule
+    Component & Scope & Responsibility \\
+    \midrule
+    ResourceManager & Cluster & Allocates resources among competing applications through its scheduler. \\
+    NodeManager & Worker node & Launches and monitors containers on that machine and reports resource use. \\
+    ApplicationMaster & Application & Requests containers, assigns tasks to them, monitors progress, and handles task failures. \\
+    \bottomrule
+  \end{tabular}
+\end{center}
+
+A \textbf{container} grants resources such as memory and CPU cores on one node to run an ApplicationMaster or a task. It does not require a separate virtual machine.
+
+\subsection{Application Execution}
+\begin{enumerate}[itemsep=2pt,parsep=0pt]
+  \item A client submits an application to the ResourceManager.
+  \item The ResourceManager allocates the first container. The selected NodeManager launches the ApplicationMaster inside it.
+  \item The ApplicationMaster registers with the ResourceManager and requests additional containers. It can request resources up front or dynamically, specifying preferred nodes or racks for data locality.
+  \item The ResourceManager grants containers as resources become available. The ApplicationMaster asks the corresponding NodeManagers to launch the tasks, tracks their progress, and releases resources as work finishes.
+\end{enumerate}
+
+For example, a MapReduce ApplicationMaster can request a container near an HDFS input block. The ResourceManager decides which resources to grant, the ApplicationMaster decides which map task to run, and the NodeManager starts the process.
+
+The \textbf{YARN Timeline Service} can record application events and metrics. The \textbf{MapReduce JobHistory Server} provides details of completed MapReduce jobs.
