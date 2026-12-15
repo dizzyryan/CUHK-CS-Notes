@@ -1,0 +1,76 @@
+\section{MapReduce Programming}
+
+\subsection{Overview}
+A typical MapReduce development workflow follows these steps.
+\begin{enumerate}[nosep]
+  \item Implement the map and reduce functions.
+  \item Write a driver program to configure and run the job locally or on a cluster.
+  \item Debug the program on a small dataset, then repeat with a larger dataset.
+  \item Tune the program to improve performance.
+\end{enumerate}
+
+Hadoop provides the framework for running MapReduce jobs. Compile the Java program before running it with Hadoop. A job can use HDFS for input and output, whether HDFS runs on one node or across several nodes.
+
+Hadoop has three operating modes.
+\begin{itemize}[nosep]
+  \item \textbf{Standalone (local) mode.} The job runs in a single JVM without Hadoop daemons.
+  \item \textbf{Pseudo-distributed mode.} The Hadoop daemons run on one machine, simulating a small cluster.
+  \item \textbf{Fully distributed mode.} The Hadoop daemons run across a cluster of machines.
+\end{itemize}
+
+\subsection{Program Implementation}
+A mapper processes one input record at a time. With Hadoop's default text input format, each line is one record. An optional combiner can aggregate values locally after the intermediate output has been sorted by key within each partition.
+
+Five entities take part in a MapReduce job on YARN.
+\begin{itemize}[nosep]
+  \item \textbf{Client.} Submits the job.
+  \item \textbf{YARN ResourceManager.} Coordinates the allocation of cluster resources.
+  \item \textbf{YARN NodeManagers.} Launch and monitor containers.
+  \item \textbf{MapReduce ApplicationMaster.} Coordinates tasks and tracks job progress.
+  \item \textbf{Distributed file system.} Stores and shares job files.
+\end{itemize}
+
+The client requests a job ID from the ResourceManager, copies the job resources to the distributed file system, and submits the job. The YARN scheduler allocates a container, and a NodeManager launches the ApplicationMaster in it. The ApplicationMaster reads the input split metadata from the file system.
+
+An eligible small job can run as an \textbf{uber job}, with tasks running in the ApplicationMaster's JVM without separate task containers. Otherwise, the ApplicationMaster requests task containers from the ResourceManager. By default, it requests map containers first and waits for some map tasks to finish before requesting reduce containers.
+
+Once a task container is allocated, the ApplicationMaster contacts the corresponding NodeManager to launch it. The task JVM runs \texttt{YarnChild}, which uses the localized job resources to execute the map or reduce task.
+
+\subsection{Streaming}
+Hadoop Streaming launches user-supplied executables as mappers or reducers and communicates with them through standard input and output. For example, with a Python mapper, Hadoop shuffles and sorts the records from the mapper's standard output before passing them to the reducer executable's standard input.
+
+\subsection{Job Completion and Failure}
+Long-running MapReduce jobs report the fraction of each task completed. Progress reports help with profiling, tuning, and debugging.
+
+At job completion, the ApplicationMaster records the final status and cleans up its working state. If a notification URL is configured, it sends an HTTP job-end notification.
+
+\begin{itemize}
+  \item \textbf{Task failure.} If a task attempt crashes or times out, the ApplicationMaster can retry the task, possibly on a different node. By default, the job fails if any map or reduce task exhausts its four attempts.
+  \item \textbf{ApplicationMaster failure (MapReduce level).} The ResourceManager detects the failure and can start a new ApplicationMaster in another container. When recovery is enabled, the new ApplicationMaster uses job history to recover task state.
+  \item \textbf{NodeManager failure.} The ResourceManager marks the node as unavailable. Tasks or ApplicationMasters affected by lost containers can be restarted.
+  \item \textbf{ResourceManager failure (YARN level).} A single ResourceManager is a single point of failure. An active and a standby ResourceManager allow failover.
+\end{itemize}
+
+\subsection{Shuffle and Sort}
+The shuffle transfers each mapper's output partitions to their assigned reducers. Hadoop sorts the input to each reducer by key so that values for the same key can be processed together.
+
+\textbf{Map side.} Each map task writes its intermediate output to a circular memory buffer of 100~MiB by default. When the buffer reaches a threshold, a background thread partitions and sorts the buffered data before spilling it to disk. The buffer size affects spill frequency and performance.
+
+\textbf{Reduce side.} Each reducer fetches and merges map outputs before applying the reduce function.
+\begin{enumerate}
+  \item \textbf{Shuffle (copy).} Multiple copy threads fetch the reducer's sorted partition from each mapper over HTTP as map tasks finish.
+  \item \textbf{Sort (merge).} The reducer merges the sorted segments as they arrive and groups values by key. Hadoop also supports secondary sorting within each key group. The merge factor controls how many on-disk segments can be merged at once. For example, for 50 on-disk map outputs and a merge factor of 10, each merge combines up to 10 segments. The number of merges depends on how the segments are combined.
+  \item \textbf{Reduce.} Once the shuffle is complete, Hadoop calls \texttt{reduce()} once for each key group in the sorted input.
+\end{enumerate}
+
+\subsection{Optimization}
+\subsubsection{Speculative Execution}
+Unusually slow tasks, called \textbf{stragglers}, can delay job completion. A failing disk, competing background jobs, or a program bug can slow a task down.
+
+With speculative execution enabled, Hadoop can launch a duplicate attempt for a slow task. The first successful attempt supplies the result, and Hadoop stops any remaining duplicates. This can shorten job completion time.
+
+\subsubsection{Skipping Bad Records}
+A bad record can cause a runtime exception, leading to task retries or failure. If skipping is enabled, Hadoop can skip records that repeatedly cause failures. Skipping can change the result, so it is suitable when an approximate answer is acceptable.
+
+\subsection{Counters}
+Counters collect job statistics for quality control and debugging. Hadoop provides built-in counters, and users can define their own with a Java \texttt{enum}. MapReduce aggregates the counters from the map and reduce tasks into job-wide totals.
