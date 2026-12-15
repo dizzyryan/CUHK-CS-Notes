@@ -1,0 +1,517 @@
+\chapter{More on MapReduce}
+
+\section{MapReduce Algorithm Design}
+\subsection{Introduction}
+We use \textbf{design patterns} as building blocks for MapReduce algorithms. In addition to implementing \texttt{map()} and \texttt{reduce()}, we can specify a partitioner and a combiner.
+
+The \textbf{partitioner} divides the intermediate key space among the reducers.
+\[
+  \operatorname{partition}(k^{\prime}, n) \longrightarrow \text{partition for } k^{\prime}
+\]
+With \(n\) reducers, a common choice is \(\operatorname{hash}(k') \bmod n\). Some algorithms require a custom partitioner to ensure that related keys reach the same reducer.
+
+A \textbf{combiner} acts as a local reducer on intermediate key-value pairs.
+\[
+  \operatorname{combine}\bigl(k_2, \operatorname{list}(v_2)\bigr)
+  \longrightarrow \operatorname{list}(k^{\prime}_2, v^{\prime}_2)
+\]
+Combining can reduce network traffic. The result must be correct even if the framework skips this step.
+
+A scalable algorithm should avoid inherent bottlenecks as the dataset grows. With ideal \textbf{linear scalability}, doubling the amount of data on a fixed cluster doubles the running time. Doubling the number of nodes for a fixed dataset halves it.
+
+\subsubsection{Tools for Synchronization}
+The framework handles the shuffle and sort and decides where and when tasks run. We have little direct control over which records a particular mapper processes, but we can coordinate how tasks handle related records.
+\begin{itemize}[nosep]
+  \item Use complex keys and values to bring related data together and pass partial results between tasks.
+  \item Specify the sort order of intermediate keys to control the order in which each reducer processes them.
+  \item Choose a partitioner to control which keys reach each reducer.
+  \item Run initialization and cleanup code in each task and preserve state across calls to \texttt{map()} or \texttt{reduce()} within that task.
+\end{itemize}
+
+\subsection{Combiners}
+\subsubsection{Framework-Managed Combining}
+Hadoop normally writes map outputs to local disk before transferring them to reducers over the network. Both disk I/O and network traffic can be bottlenecks. A combiner aggregates values for the same key within a map task, reducing the number of records to shuffle. The reducer aggregates values across all map tasks.
+
+When we specify a combiner, Hadoop may run it zero, one, or several times. The combiner's input and output key-value types must therefore match the mapper's output types and the reducer's input types. The reducer's final output types may differ.
+
+Consider the baseline word count algorithm.
+
+\begin{algorithm}[H]
+    \DontPrintSemicolon
+    \SetNlSty{textnormal}{}{:}
+    \SetArgSty{textnormal}
+    \SetFuncSty{textsc}
+    \SetFuncArgSty{textnormal}
+    \renewcommand{\ProgSty}{\textnormal}
+
+    \SetKwProg{Class}{class}{}{}
+    \SetKwProg{Method}{method}{}{}
+    \SetKwFor{ForAll}{for all}{do}{}
+    \SetKwFunction{Emit}{Emit}
+    \caption{Word Count Baseline}
+
+    \Class{\textsc{Mapper}}{
+      \Method{\textsc{Map}(docid \(a\), doc \(d\))}{
+        \ForAll{term \(t \in\) doc \(d\)}{
+          \Emit{\(t, 1\)}\;
+        }
+      }
+    }
+
+    \BlankLine
+    \stepcounter{algocfproc}
+    \setcounter{AlgoLine}{0}
+
+    \Class{\textsc{Reducer}}{
+      \Method{\textsc{Reduce}(term \(t\), counts \([c_1, c_2, \dots]\))}{
+        \(\mathit{sum} \gets 0\)\;
+        \ForAll{count \(c \in [c_1, c_2, \dots]\)}{
+          \(\mathit{sum} \gets \mathit{sum} + c\)\;
+        }
+        \Emit{\(t, \mathit{sum}\)}\;
+      }
+    }
+\end{algorithm}
+
+Without a combiner, the mapper emits one record per word occurrence, and all these records are shuffled. We can reuse the reducer as a combiner because summing partial counts gives the same total. Each time the combiner runs, it emits one count per distinct word in the batch it processes. A word may still appear in several batches from the same map task.
+
+\subsubsection{In-Mapper Combining}
+With \textbf{in-mapper combining}, we aggregate counts before emitting them. In the first version, each call to \texttt{map()} creates an associative array \(H\) for one document \(d\). We treat \(H\{t\}\) as zero when the term \(t\) first appears. The mapper emits one key-value pair per distinct term in the document.
+
+\begin{algorithm}[H]
+    \DontPrintSemicolon
+    \SetNlSty{textnormal}{}{:}
+    \SetArgSty{textnormal}
+    \SetFuncSty{textsc}
+    \SetFuncArgSty{textnormal}
+    \renewcommand{\ProgSty}{\textnormal}
+
+    \SetKwProg{Class}{class}{}{}
+    \SetKwProg{Method}{method}{}{}
+    \SetKwFor{ForAll}{for all}{do}{}
+    \SetKwFunction{Emit}{Emit}
+    \caption{In-Mapper Combining per Document}
+
+    \Class{\textsc{Mapper}}{
+      \Method{\textsc{Map}(docid \(a\), doc \(d\))}{
+        \(H \gets\) new \textsc{AssociativeArray}\;
+        \ForAll{term \(t \in\) doc \(d\)}{
+          \(H\{t\} \gets H\{t\} + 1\)\;
+        }
+        \ForAll{term \(t \in H\)}{
+          \Emit{\(t, H\{t\}\)}\;
+        }
+      }
+    }
+\end{algorithm}
+
+A map task processes one \textbf{input split} and calls \texttt{map()} once per input record. A split may contain many records, and its boundaries need not coincide with those of an HDFS block. With line-based input, the first version aggregates counts within a single line because each call creates a new \(H\).
+
+To aggregate counts across the entire split, we keep \(H\) for the lifetime of the map task.
+
+\begin{algorithm}[H]
+    \DontPrintSemicolon
+    \SetNlSty{textnormal}{}{:}
+    \SetArgSty{textnormal}
+    \SetFuncSty{textsc}
+    \SetFuncArgSty{textnormal}
+    \renewcommand{\ProgSty}{\textnormal}
+
+    \SetKwProg{Class}{class}{}{}
+    \SetKwProg{Method}{method}{}{}
+    \SetKwFor{ForAll}{for all}{do}{}
+    \SetKwFunction{Emit}{Emit}
+    \caption{In-Mapper Combining per Map Task}
+
+    \Class{\textsc{Mapper}}{
+      \Method{\textsc{Initialize}}{
+        \(H \gets\) new \textsc{AssociativeArray}\;
+      }
+
+      \Method{\textsc{Map}(docid \(a\), doc \(d\))}{
+        \ForAll{term \(t \in\) doc \(d\)}{
+          \(H\{t\} \gets H\{t\} + 1\)\;
+        }
+      }
+
+      \Method{\textsc{Close}}{
+        \ForAll{term \(t \in H\)}{
+          \Emit{\(t, H\{t\}\)}\;
+        }
+      }
+    }
+\end{algorithm}
+
+\textsc{Initialize} creates \(H\) once. Each call to \texttt{map()} updates the same array, and \textsc{Close} emits one count per distinct term in the split.
+
+\subsubsection{Framework Combiners vs. In-Mapper Combining}
+A framework combiner operates on records the mapper has already emitted. It may combine records from several calls to \texttt{map()}, but Hadoop decides when to run it and which records to combine.
+
+In-mapper combining gives us control over when and how to aggregate. Emitting fewer records can reduce processing and disk I/O. The trade-off is that the mapper must retain state in memory. In word count, the array grows with the number of distinct terms. Preserving state can also introduce bugs if the result depends on the order of the records.
+
+\subsubsection{Computing the Mean with a Combiner}
+Suppose we want the mean of the integers \(r\) associated with each string \(t\). In the first version, the mapper emits every input pair, even when the same string occurs many times in a split.
+
+\begin{algorithm}[H]
+    \DontPrintSemicolon
+    \SetNlSty{textnormal}{}{:}
+    \SetArgSty{textnormal}
+    \SetFuncSty{textsc}
+    \SetFuncArgSty{textnormal}
+    \renewcommand{\ProgSty}{\textnormal}
+
+    \SetKwProg{Class}{class}{}{}
+    \SetKwProg{Method}{method}{}{}
+    \SetKwFor{ForAll}{for all}{do}{}
+    \SetKwFunction{Emit}{Emit}
+    \caption{Computing the Mean: Version 1}
+
+    \Class{\textsc{Mapper}}{
+      \Method{\textsc{Map}(string \(t\), integer \(r\))}{
+        \Emit{string \(t\), integer \(r\)}\;
+      }
+    }
+
+    \BlankLine
+    \stepcounter{algocfproc}
+    \setcounter{AlgoLine}{0}
+
+    \Class{\textsc{Reducer}}{
+      \Method{\textsc{Reduce}(string \(t\), integers \([r_1, r_2, \dots]\))}{
+        \(\mathit{sum} \gets 0\)\;
+        \(\mathit{cnt} \gets 0\)\;
+        \ForAll{integer \(r \in [r_1, r_2, \dots]\)}{
+          \(\mathit{sum} \gets \mathit{sum} + r\)\;
+          \(\mathit{cnt} \gets \mathit{cnt} + 1\)\;
+        }
+        \(r_{\mathrm{avg}} \gets \mathit{sum}/\mathit{cnt}\)\;
+        \Emit{string \(t\), real \(r_{\mathrm{avg}}\)}\;
+      }
+    }
+\end{algorithm}
+
+Reusing the reducer as a combiner would give each partial mean equal weight, even when the groups have different sizes. For example,
+\[
+  \operatorname{Mean}(1,2,3,4,5)
+  \ne \operatorname{Mean}\bigl(\operatorname{Mean}(1,2), \operatorname{Mean}(3,4,5)\bigr).
+\]
+In version 2, the combiner keeps the sum and count separate so that the reducer can divide the total sum by the total count.
+
+\begin{algorithm}[H]
+    \DontPrintSemicolon
+    \SetNlSty{textnormal}{}{:}
+    \SetArgSty{textnormal}
+    \SetFuncSty{textsc}
+    \SetFuncArgSty{textnormal}
+    \SetCommentSty{textnormal}
+    \renewcommand{\ProgSty}{\textnormal}
+
+    \SetKwProg{Class}{class}{}{}
+    \SetKwProg{Method}{method}{}{}
+    \SetKwFor{ForAll}{for all}{do}{}
+    \SetKwFunction{Emit}{Emit}
+    \SetKwComment{Note}{\(\triangleright\) }{}
+    \caption{Computing the Mean: Version 2}
+
+    \Class{\textsc{Mapper}}{
+      \Method{\textsc{Map}(string \(t\), integer \(r\))}{
+        \Emit{string \(t\), integer \(r\)}\;
+      }
+    }
+
+    \BlankLine
+    \stepcounter{algocfproc}
+    \setcounter{AlgoLine}{0}
+
+    \Class{\textsc{Combiner}}{
+      \Method{\textsc{Combine}(string \(t\), integers \([r_1, r_2, \dots]\))}{
+        \(\mathit{sum} \gets 0\)\;
+        \(\mathit{cnt} \gets 0\)\;
+        \ForAll{integer \(r \in [r_1, r_2, \dots]\)}{
+          \(\mathit{sum} \gets \mathit{sum} + r\)\;
+          \(\mathit{cnt} \gets \mathit{cnt} + 1\)\;
+        }
+        \Emit{string \(t\), pair \((\mathit{sum}, \mathit{cnt})\)}
+        \Note*[r]{Separate sum and count}
+      }
+    }
+
+    \BlankLine
+    \stepcounter{algocfproc}
+    \setcounter{AlgoLine}{0}
+
+    \Class{\textsc{Reducer}}{
+      \Method{\textsc{Reduce}(string \(t\), pairs \([(s_1, c_1), (s_2, c_2), \dots]\))}{
+        \(\mathit{sum} \gets 0\)\;
+        \(\mathit{cnt} \gets 0\)\;
+        \ForAll{pair \((s, c) \in [(s_1, c_1), (s_2, c_2), \dots]\)}{
+          \(\mathit{sum} \gets \mathit{sum} + s\)\;
+          \(\mathit{cnt} \gets \mathit{cnt} + c\)\;
+        }
+        \(r_{\mathrm{avg}} \gets \mathit{sum}/\mathit{cnt}\)\;
+        \Emit{string \(t\), real \(r_{\mathrm{avg}}\)}\;
+      }
+    }
+\end{algorithm}
+
+The arithmetic is correct, but \textbf{version 2 has incompatible intermediate types}. The mapper emits integers, whereas the reducer expects pairs. If Hadoop skips the combiner, the reducer receives integers. If Hadoop runs the combiner again on its own output, the combiner receives pairs where it expects integers.
+
+In version 3, the mapper emits \((r,1)\) for each observation, with \(r\) as the partial sum and \(1\) as the count.
+
+\begin{algorithm}[H]
+    \DontPrintSemicolon
+    \SetNlSty{textnormal}{}{:}
+    \SetArgSty{textnormal}
+    \SetFuncSty{textsc}
+    \SetFuncArgSty{textnormal}
+    \renewcommand{\ProgSty}{\textnormal}
+
+    \SetKwProg{Class}{class}{}{}
+    \SetKwProg{Method}{method}{}{}
+    \SetKwFor{ForAll}{for all}{do}{}
+    \SetKwFunction{Emit}{Emit}
+    \caption{Computing the Mean: Version 3}
+
+    \Class{\textsc{Mapper}}{
+      \Method{\textsc{Map}(string \(t\), integer \(r\))}{
+        \Emit{string \(t\), pair \((r, 1)\)}\;
+      }
+    }
+
+    \BlankLine
+    \stepcounter{algocfproc}
+    \setcounter{AlgoLine}{0}
+
+    \Class{\textsc{Combiner}}{
+      \Method{\textsc{Combine}(string \(t\), pairs \([(s_1, c_1), (s_2, c_2), \dots]\))}{
+        \(\mathit{sum} \gets 0\)\;
+        \(\mathit{cnt} \gets 0\)\;
+        \ForAll{pair \((s, c) \in [(s_1, c_1), (s_2, c_2), \dots]\)}{
+          \(\mathit{sum} \gets \mathit{sum} + s\)\;
+          \(\mathit{cnt} \gets \mathit{cnt} + c\)\;
+        }
+        \Emit{string \(t\), pair \((\mathit{sum}, \mathit{cnt})\)}\;
+      }
+    }
+
+    \BlankLine
+    \stepcounter{algocfproc}
+    \setcounter{AlgoLine}{0}
+
+    \Class{\textsc{Reducer}}{
+      \Method{\textsc{Reduce}(string \(t\), pairs \([(s_1, c_1), (s_2, c_2), \dots]\))}{
+        \(\mathit{sum} \gets 0\)\;
+        \(\mathit{cnt} \gets 0\)\;
+        \ForAll{pair \((s, c) \in [(s_1, c_1), (s_2, c_2), \dots]\)}{
+          \(\mathit{sum} \gets \mathit{sum} + s\)\;
+          \(\mathit{cnt} \gets \mathit{cnt} + c\)\;
+        }
+        \(r_{\mathrm{avg}} \gets \mathit{sum}/\mathit{cnt}\)\;
+        \Emit{string \(t\), pair \((r_{\mathrm{avg}}, \mathit{cnt})\)}\;
+      }
+    }
+\end{algorithm}
+
+The combiner adds the sums and counts separately and emits another pair of the same form. The reducer can therefore compute the mean and report the total count regardless of how often the combiner runs.
+
+\subsubsection{Computing the Mean with In-Mapper Combining}
+In version 4, the mapper maintains two associative arrays. For each string \(t\), \(S\{t\}\) stores the running sum and \(C\{t\}\) stores the count. Both start at zero.
+
+\begin{algorithm}[H]
+    \DontPrintSemicolon
+    \SetNlSty{textnormal}{}{:}
+    \SetArgSty{textnormal}
+    \SetFuncSty{textsc}
+    \SetFuncArgSty{textnormal}
+    \renewcommand{\ProgSty}{\textnormal}
+
+    \SetKwProg{Class}{class}{}{}
+    \SetKwProg{Method}{method}{}{}
+    \SetKwFor{ForAll}{for all}{do}{}
+    \SetKwFunction{Emit}{Emit}
+    \caption{Computing the Mean: Version 4}
+
+    \Class{\textsc{Mapper}}{
+      \Method{\textsc{Initialize}}{
+        \(S \gets\) new \textsc{AssociativeArray}\;
+        \(C \gets\) new \textsc{AssociativeArray}\;
+      }
+
+      \Method{\textsc{Map}(string \(t\), integer \(r\))}{
+        \(S\{t\} \gets S\{t\} + r\)\;
+        \(C\{t\} \gets C\{t\} + 1\)\;
+      }
+
+      \Method{\textsc{Close}}{
+        \ForAll{term \(t \in S\)}{
+          \Emit{term \(t\), pair \((S\{t\}, C\{t\})\)}\;
+        }
+      }
+    }
+\end{algorithm}
+
+Keeping both arrays in memory lets the mapper emit just one sum-count pair per distinct string in its split. This makes a separate combiner unnecessary. The reducer from version 3 combines the partial results across tasks.
+
+\subsection{Pairs and Stripes}
+Consider building a \textbf{word co-occurrence matrix} \(M\) for a collection of documents. With \(n\) distinct words, \(M\) is an \(n \times n\) matrix. The entry \(m_{ij}\) counts how often \(w_i\) and \(w_j\) occur together in a given context, such as the same sentence, paragraph, or document. For these symmetric contexts, \(m_{ij}=m_{ji}\).
+
+Storing the full matrix takes \(O(n^2)\) space. For a large vocabulary, it may exceed the memory of one machine, and distributing the matrix requires managing its partitions. In MapReduce, mappers emit partial counts for observed co-occurrences and reducers sum them. Pairs and stripes differ in how they represent these counts.
+
+\subsubsection{Pairs Approach}
+For each co-occurrence, the mapper emits the word pair \((w,u)\) as the key and \(1\) as the value. Hadoop groups all counts for the same pair at one reducer, which sums them.
+
+\begin{algorithm}[H]
+    \DontPrintSemicolon
+    \SetNlSty{textnormal}{}{:}
+    \SetArgSty{textnormal}
+    \SetFuncSty{textsc}
+    \SetFuncArgSty{textnormal}
+    \SetCommentSty{textnormal}
+    \renewcommand{\ProgSty}{\textnormal}
+
+    \SetKwProg{Class}{class}{}{}
+    \SetKwProg{Method}{method}{}{}
+    \SetKwFor{ForAll}{for all}{do}{}
+    \SetKwFunction{Emit}{Emit}
+    \SetKwFunction{Neighbors}{Neighbors}
+    \SetKwComment{Note}{\(\triangleright\) }{}
+    \caption{Word Co-occurrence: Pairs Approach}
+
+    \Class{\textsc{Mapper}}{
+      \Method{\textsc{Map}(docid \(a\), doc \(d\))}{
+        \ForAll{term \(w \in\) doc \(d\)}{
+          \ForAll{term \(u \in\) \Neighbors{\(w\)}}{
+            \Emit{pair \((w, u)\), count \(1\)}
+            \Note*[r]{Emit count for each co-occurrence}
+          }
+        }
+      }
+    }
+
+    \BlankLine
+    \stepcounter{algocfproc}
+    \setcounter{AlgoLine}{0}
+
+    \Class{\textsc{Reducer}}{
+      \Method{\textsc{Reduce}(pair \(p\), counts \([c_1, c_2, \dots]\))}{
+        \(s \gets 0\)\;
+        \ForAll{count \(c \in [c_1, c_2, \dots]\)}{
+          \(s \gets s + c\)
+          \Note*[r]{Sum co-occurrence counts}
+        }
+        \Emit{pair \(p\), count \(s\)}\;
+      }
+    }
+\end{algorithm}
+
+As in word count, we can reuse the reducer as a combiner to sum local counts for each pair.
+
+\subsubsection{Stripes Approach}
+For each occurrence of \(w\), the mapper counts its neighbors in an associative array \(H\), called a \textbf{stripe}. It emits \(w\) as the key and \(H\) as the value. The reducer receives all stripes for \(w\) and adds them element by element, keeping a separate total for each neighbor.
+
+For example, the five pair counts
+\[
+  (a,b) \to 1,\quad (a,c) \to 2,\quad (a,d) \to 5,\quad
+  (a,e) \to 3,\quad (a,f) \to 2
+\]
+can be represented by a single stripe
+\[
+  a \to \{b:1,\ c:2,\ d:5,\ e:3,\ f:2\}.
+\]
+
+\begin{algorithm}[H]
+    \DontPrintSemicolon
+    \SetNlSty{textnormal}{}{:}
+    \SetArgSty{textnormal}
+    \SetFuncSty{textsc}
+    \SetFuncArgSty{textnormal}
+    \SetCommentSty{textnormal}
+    \renewcommand{\ProgSty}{\textnormal}
+
+    \SetKwProg{Class}{class}{}{}
+    \SetKwProg{Method}{method}{}{}
+    \SetKwFor{ForAll}{for all}{do}{}
+    \SetKwFunction{Emit}{Emit}
+    \SetKwFunction{Neighbors}{Neighbors}
+    \SetKwFunction{Sum}{Sum}
+    \SetKwComment{Note}{\(\triangleright\) }{}
+    \caption{Word Co-occurrence: Stripes Approach}
+
+    \Class{\textsc{Mapper}}{
+      \Method{\textsc{Map}(docid \(a\), doc \(d\))}{
+        \ForAll{term \(w \in\) doc \(d\)}{
+          \(H \gets\) new \textsc{AssociativeArray}\;
+          \ForAll{term \(u \in\) \Neighbors{\(w\)}}{
+            \(H\{u\} \gets H\{u\} + 1\)
+            \Note*[r]{Tally words co-occurring with \(w\)}
+          }
+          \Emit{term \(w\), stripe \(H\)}\;
+        }
+      }
+    }
+
+    \BlankLine
+    \stepcounter{algocfproc}
+    \setcounter{AlgoLine}{0}
+
+    \Class{\textsc{Reducer}}{
+      \Method{\textsc{Reduce}(term \(w\), stripes \([H_1, H_2, H_3, \dots]\))}{
+        \(H_f \gets\) new \textsc{AssociativeArray}\;
+        \ForAll{stripe \(H \in [H_1, H_2, H_3, \dots]\)}{
+          \Sum{\(H_f, H\)}
+          \Note*[r]{Element-wise sum}
+        }
+        \Emit{term \(w\), stripe \(H_f\)}\;
+      }
+    }
+\end{algorithm}
+
+\subsubsection{Pairs vs. Stripes}
+\begin{itemize}[nosep]
+  \item \textbf{Pairs} are easy to understand and implement, but they generate many small records. In the example, all five keys repeat \(a\), increasing the amount of data to process and transfer.
+  \item \textbf{Stripes} store \(a\) once for the same five counts. They can reduce the number of records and make better use of combiners, but the associative arrays can take up considerable memory.
+\end{itemize}
+In the performance comparison, stripes were much faster than pairs. The running time of both approaches grew approximately linearly with the input size.
+
+\subsubsection{Relative Frequencies}
+Absolute co-occurrence counts do not account for how frequently each word occurs. For example, the fact that ``is'' is common tells us little about how often it occurs with ``good'' compared with how often ``hello'' occurs with ``world''.
+
+The \textbf{relative frequency} of \(B\) given \(A\) is
+\[
+  f(B \mid A)
+  = \frac{\operatorname{count}(A,B)}{\operatorname{count}(A)}
+  = \frac{\operatorname{count}(A,B)}{\sum_{B'} \operatorname{count}(A,B')}.
+\]
+Here, \(\operatorname{count}(A)\) is the \textbf{marginal count}, the total number of co-occurrences with \(A\) as the left word. Even if ``hello'' and ``world'' occur together only a few times, ``world'' may account for a large share of the neighbors of ``hello''. Conversely, ``good'' may account for only a small share of the neighbors of ``is''.
+
+With \textbf{stripes}, the reducer sums all entries in the combined stripe for \(A\) to obtain the marginal count, then divides each entry by that total. This assumes that the combined stripe fits in memory.
+
+With \textbf{pairs}, the reducer processes a separate key for each neighbor. If it computes the marginal count from the joint counts as they arrive, it must buffer them until it has seen every neighbor of \(A\).
+
+\subsection{Order Inversion}
+\textbf{Order inversion} lets the reducer process the marginal count before the joint counts, avoiding the need to buffer all the pairs.
+\begin{enumerate}[nosep]
+  \item \textbf{Emit partial counts.} The mapper emits a count for each pair \((a,b)\) and adds that count to the local total for \(a\). After processing all its pairs, the mapper emits each local total under the corresponding key \((a,*)\).
+  \item \textbf{Partition by the left word.} A custom partitioner sends \((a,*)\) and all pairs \((a,b)\) to the same reducer.
+  \item \textbf{Sort the marginal key first.} The framework sorts \((a,*)\) before all other keys with left word \(a\), regardless of the order in which the mapper emitted them.
+  \item \textbf{Preserve the marginal count.} The reducer sums the partial counts for \((a,*)\) and stores the total until the left word changes. For each \((a,b)\), it divides the joint count by this total.
+\end{enumerate}
+
+\subsection{Value-to-Key Conversion}
+MapReduce sorts intermediate keys, but the values associated with a single key may arrive in any order. \textbf{Secondary sorting} lets us order records within a group by moving part of the value into the key.
+
+Suppose a sensor with identifier \(\mathrm{id}\) records temperature \(v\) at time \(t\). We want to process its readings in chronological order to compute hourly averages. If the mapper emits \(\mathrm{id} \to (t,v)\), the reducer receives all readings for one sensor together. Buffering and sorting them by time can require considerable memory.
+
+With \textbf{value-to-key conversion}, the mapper emits \((\mathrm{id},t) \to v\). A custom partitioner uses only \(\mathrm{id}\) so that readings from the same sensor reach the same reducer. The framework sorts the keys by sensor ID and then by time. The reducer can then compute each hourly average as it processes successive keys, keeping only the state for the current hour.
+
+\subsection{Issues and Trade-offs}
+\begin{itemize}[nosep]
+  \item \textbf{Number of key-value pairs.} More pairs increase the cost of creating objects, sorting keys, and shuffling data across the network.
+  \item \textbf{Size of each pair.} Larger keys and values can take longer to serialize and deserialize.
+  \item \textbf{Local aggregation.} The benefit depends on how much data can be combined locally. Choosing between a framework combiner and in-mapper combining involves a trade-off among memory use, disk I/O, and network traffic.
+\end{itemize}
+
+\subsection{Debugging at Scale}
+A program that works on small datasets may fail or slow down on larger ones. Check for excessive buffering or object creation, too much intermediate data, and malformed input records.
+
+Real-world data can be inconsistent. For example, when counting distinct words in Wikipedia, watch for unexpected input that affects the count. Isolate the records that trigger the unexpected behavior and reproduce it locally.
