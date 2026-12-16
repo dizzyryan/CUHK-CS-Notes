@@ -642,3 +642,296 @@ In the worst case, a shortest path uses \(|V|-1\) edges, so the algorithm may ne
   \item Aggregate the contributions from incoming edges in the reducer.
   \item Use an external driver to run successive jobs until the algorithm converges.
 \end{itemize}
+
+\section{PageRank}
+\subsection{Overview}
+In the \textbf{random surfer model}, a user starts at a random web page. At each step, the surfer either follows a randomly chosen outgoing link or jumps directly to a page chosen uniformly at random.
+
+\textbf{PageRank} measures the importance of a page by the long-run fraction of visits it receives from the random surfer. The PageRank values form a probability distribution over all pages. Google has used PageRank as one of its search ranking signals.
+
+PageRank is \textbf{query-independent}. A page's score depends on which pages link to it and how much of their own PageRank they pass on. Earlier ranking methods based on term frequency alone were easy to manipulate by repeating a query term.
+
+\begin{center}
+\begin{tikzpicture}[
+    vertex/.style={circle, draw, minimum size=0.8cm},
+    greenNode/.style={vertex, fill=green!40},
+    yellowNode/.style={vertex, fill=yellow!60},
+    link/.style={->, >=stealth, thick, shorten >=2pt, shorten <=2pt}
+]
+    % Green nodes
+    \node[greenNode] (g1) at (0.5,5) {};
+    \node[greenNode] (g2) at (1,3.5) {};
+    \node[greenNode] (g3) at (0,2.5) {};
+    \node[greenNode] (g4) at (0.5,1) {};
+    \node[greenNode] (g5) at (3,0) {};
+    \node[greenNode] (g6) at (10,0.5) {};
+
+    % Yellow nodes
+    \node[yellowNode] (t1) at (3,4.5) {\(t_1\)};
+    \node[yellowNode] (t2) at (3.5,2.5) {\(t_2\)};
+    \node[yellowNode] (tn) at (6.5,1) {\(t_n\)};
+
+    % Target node
+    \node[vertex, fill=pink] (X) at (9,3.5) {\(x\)};
+
+    \node at (5,1.5) {\Large\(\cdots\)};
+
+    % Directed edges
+    \foreach \src/\dst in {
+        t1/g1, t1/g2, t1/X,
+        t2/g3, t2/g4, t2/X,
+        tn/g5, tn/g6, tn/X%
+    }{
+        \draw[link] (\src) -- (\dst);
+    }
+\end{tikzpicture}
+\end{center}
+
+Suppose pages \(t_1,\dots,t_n\) link to page \(x\). Let \(C(t)\) be the out-degree of page \(t\), \(N\) the total number of pages, and \(\alpha\) the probability of a random jump. If every page has at least one outgoing link, the PageRank of \(x\) satisfies
+\[
+  \operatorname{PR}(x) = \frac{\alpha}{N}
+  + (1-\alpha)\sum_{i=1}^{n}\frac{\operatorname{PR}(t_i)}{C(t_i)}.
+\]
+\begin{itemize}[nosep]
+  \item \textbf{Random jump.} With probability \(\alpha\), the surfer goes directly to a page, as when entering a URL. Each page has probability \(1/N\) of being chosen, so the contribution to \(x\) is \(\alpha/N\).
+  \item \textbf{Following a link.} With probability \(1-\alpha\), the surfer follows a link. Each page \(t_i\) divides its contribution equally among its \(C(t_i)\) outgoing links.
+\end{itemize}
+
+PageRank can also be manipulated. A \textbf{spider trap} can lead a crawler through an endless chain of generated pages. If all these pages link to the same target, they can inflate its PageRank. We assume honest users in the following discussion.
+
+\subsection{Simplified PageRank}
+First, assume there are no random jumps (\(\alpha=0\)) and no \textbf{dangling nodes}, i.e., pages with no outgoing links.
+
+We compute PageRank iteratively using local operations.
+\begin{enumerate}[nosep]
+  \item Assign initial PageRank values, for example by giving every page an equal share.
+  \item At iteration \(i\), each page divides its current PageRank \(\operatorname{PR}_i\) equally among its outgoing links.
+  \item Each destination page sums the contributions from its incoming links to obtain \(\operatorname{PR}_{i+1}\).
+\end{enumerate}
+Repeat the last two steps until the stopping criterion is met.
+
+The following example shows two iterations starting from equal PageRank values. We truncate the displayed values to three decimal places.
+
+\begin{center}
+\resizebox{0.96\linewidth}{!}{%
+\begin{tikzpicture}[
+    x=.01cm, y=-.01cm,
+    inner sep=0pt,
+    vertex/.style={
+        circle,
+        minimum size=3.2mm,
+        line width=1.3pt,
+        fill=#1!45,
+        draw=#1!45!white!75!black
+    },
+    arrow/.style={
+        line width=.65pt,
+        -{Straight Barb[length=5pt,width=5pt]}
+    }
+]
+
+\foreach \dx/\dy/\ra/\rb/\rc/\rd/\re in {
+    0/0/0.2/0.2/0.2/0.2/0.2,
+    766/0/0.066/0.166/0.166/0.3/0.3,
+    0/583/0.066/0.166/0.166/0.3/0.3,
+    766/583/0.1/0.133/0.183/0.2/0.383}{
+
+    \begin{scope}[shift={(\dx,\dy)}]
+
+        \node[vertex=orange]
+            (v1) at (171,182) {};
+        \node[vertex=blue!40!cyan]
+            (v2) at (478,101) {};
+        \node[vertex=green!50!lime]
+            (v3) at (640,358) {};
+        \node[vertex=magenta!60!red]
+            (v4) at (203,473) {};
+        \node[vertex=yellow]
+            (v5) at (381,311) {};
+
+        \foreach \src/\dst in {
+            1/2,1/4,2/3,3/4,4/5,5/1,5/3}
+            \draw[arrow] (v\src) -- (v\dst);
+
+        \draw[arrow] (v2.224) -- (v5.86);
+        \draw[arrow] (v5.44) -- (v2.266);
+
+        \node at (149,142)
+            {$\boldsymbol{n_1}$ (\ra)};
+        \node[anchor=west] at (472,61)
+            {$\boldsymbol{n_2}$ (\rb)};
+        \node[anchor=west] at (664,374)
+            {$\boldsymbol{n_3}$ (\rc)};
+        \node at (208,513)
+            {$\boldsymbol{n_4}$ (\rd)};
+        \node[anchor=west] at (369,358)
+            {$\boldsymbol{n_5}$ (\re)};
+
+    \end{scope}
+}
+
+\foreach \iter/\dy/\wOne/\wTwo/\wThree/\wFour/\wFive in {
+    1/0/0.1/0.1/0.2/0.2/0.066,
+    2/583/0.033/0.083/0.166/0.3/0.1}{
+
+    \begin{scope}[shift={(0,\dy)}]
+
+        % Iteration heading
+        \node[anchor=west]
+            at (44,58) {Iteration \iter};
+
+        % Contributions from n1
+        \node[orange!68!black,anchor=west]
+            at (242,127) {\wOne};
+        \node[orange!68!black,anchor=east]
+            at (168,231) {\wOne};
+
+        % Contributions from n2
+        \node[blue!40!cyan!74!black,anchor=east]
+            at (435,150) {\wTwo};
+        \node[blue!40!cyan!74!black,anchor=west]
+            at (515,130) {\wTwo};
+
+        % Contribution from n3
+        \node[green!49!black,anchor=east]
+            at (640,407) {\wThree};
+
+        % Contribution from n4
+        \node[magenta!50!red!78!black,anchor=east]
+            at (261,399) {\wFour};
+
+        % Contributions from n5
+        \node[yellow!45!black]
+            at (295,305) {\wFive};
+        \node[yellow!45!black,anchor=west]
+            at (420,274) {\wFive};
+        \node[yellow!45!black,anchor=west]
+            at (451,303) {\wFive};
+
+    \end{scope}
+}
+\end{tikzpicture}%
+}
+\end{center}
+
+\subsubsection{PageRank in MapReduce}
+For large graphs, we can distribute the computation using the same pattern as in the shortest-path algorithm. Each job performs one iteration, and the node record stores the current PageRank and the adjacency list.
+\begin{enumerate}[nosep]
+  \item \textbf{Map.} Emit the node record to preserve the graph structure. For each outgoing link, emit the corresponding share of PageRank with the destination node ID as the key.
+  \item \textbf{Shuffle and sort.} Group the node record and all incoming contributions by destination node ID.
+  \item \textbf{Reduce.} Recover the node record and set its PageRank to the sum of incoming contributions.
+\end{enumerate}
+
+\begin{algorithm}[H]
+    \DontPrintSemicolon
+    \SetNlSty{textnormal}{}{:}
+    \SetArgSty{textnormal}
+    \SetFuncSty{textsc}
+    \SetFuncArgSty{textnormal}
+    \SetCommentSty{textnormal}
+    \renewcommand{\ProgSty}{\textnormal}
+
+    \SetKwProg{Class}{class}{}{}
+    \SetKwProg{Method}{method}{}{}
+    \SetKwFor{ForAll}{for all}{do}{}
+    \SetKwFunction{Emit}{Emit}
+    \SetKwFunction{IsNode}{IsNode}
+    \SetKwComment{Note}{\(\triangleright\) }{}
+    \caption{Simplified PageRank with MapReduce}
+
+    \Class{\textsc{Mapper}}{
+      \Method{\textsc{Map}(nid \(n\), node \(N\))}{
+        \(p \gets N.\text{\textsc{PageRank}} /
+        \lvert N.\text{\textsc{AdjacencyList}} \rvert\)\;
+        \Emit{nid \(n\), \(N\)}
+        \Note*[r]{Pass along graph structure}
+        \ForAll{nid \(m \in N\).\textsc{AdjacencyList}}{
+          \Emit{nid \(m\), \(p\)}
+          \Note*[r]{Pass PageRank mass to neighbors}
+        }
+      }
+    }
+
+    \BlankLine
+    \stepcounter{algocfproc}
+    \setcounter{AlgoLine}{0}
+
+    \Class{\textsc{Reducer}}{
+      \Method{\textsc{Reduce}(nid \(m\), \([x_1, x_2, \dots]\))}{
+        \(M \gets \emptyset,\quad s \gets 0\)\;
+        \ForAll{value \(x \in [x_1, x_2, \dots]\)}{
+          \eIf{\IsNode{\(x\)}}{
+            \(M \gets x\)
+            \Note*[r]{Recover graph structure}
+          }{
+            \(s \gets s + x\)
+            \Note*[r]{Sum incoming PageRank contributions}
+          }
+        }
+        \(M\).\textsc{PageRank} \(\gets s\)\;
+        \Emit{nid \(m\), node \(M\)}\;
+      }
+    }
+\end{algorithm}
+
+\subsection{Complete PageRank}
+A dangling node has no outgoing links through which to distribute its PageRank. In each iteration, the first pass sums the incoming link contributions for each page. Let \(p\) be this sum for a given page and \(m\) the total PageRank held by dangling nodes at the start of the iteration. This mass is missing from the first-pass totals.
+
+A second pass redistributes \(m\) uniformly across the \(\lvert G\rvert\) pages and accounts for random jumps. The updated PageRank of the page is
+\[
+  p' = \frac{\alpha}{\lvert G\rvert}
+  + (1-\alpha)\left(\frac{m}{\lvert G\rvert}+p\right).
+\]
+We use the updated values as input to the next iteration.
+
+\subsubsection{Stopping Criteria}
+\begin{itemize}[nosep]
+  \item \textbf{Stable values.} Stop when the change in each PageRank value falls below a chosen tolerance, allowing for rounding errors.
+  \item \textbf{Stable rankings.} If only the order of the pages matters, stop when it is unchanged between iterations.
+  \item \textbf{Fixed number of iterations.} Stop after a preset number of iterations, even if the values have yet to converge.
+\end{itemize}
+As web pages and links change over time, PageRank needs to be recomputed periodically.
+
+\section{From MapReduce to Spark}
+MapReduce simplifies large-scale data analysis on clusters where machines may fail. Some workloads repeatedly use the same data.
+\begin{itemize}[nosep]
+  \item \textbf{Iterative and multi-stage applications} include machine learning and graph processing.
+  \item \textbf{Interactive ad hoc queries} often operate on the same subset of data.
+\end{itemize}
+
+Successive MapReduce jobs typically share data through stable storage such as HDFS. One job writes its results to HDFS, and the next reads them back. This is reliable, but repeated disk I/O is expensive.
+
+Spark can keep reusable data in memory across the cluster. If a worker fails, the data held only in that worker's memory is lost. The challenge is to make distributed memory both efficient and fault-tolerant.
+
+Many in-memory storage systems, such as databases, support fine-grained updates to individual records. Replicating data or logging each update across machines for fault tolerance can take \(10\) to \(100\) times as long as a local memory write.
+
+\subsection{Resilient Distributed Datasets}
+A \textbf{resilient distributed dataset (RDD)} is a read-only, partitioned collection of records. We derive new RDDs through coarse-grained, deterministic transformations. This suits parallel algorithms that apply the same operation to many records.
+
+An RDD's \textbf{lineage} records its input dependencies and the transformations used to build it. A single lineage entry can describe an operation on many records. If a partition is lost, Spark can reconstruct it without a replica by replaying the transformations on the required input partitions. When no failure occurs, there is no recovery work.
+
+\subsection{Spark}
+Spark aims to support several programming models in one framework while retaining MapReduce's fine-grained fault tolerance.
+\begin{itemize}[nosep]
+  \item \textbf{Dataflow models} include MapReduce, Dryad, and SQL.
+  \item \textbf{Models for iterative applications} include BSP (Pregel), iterative MapReduce (HaLoop), and bulk incremental processing.
+\end{itemize}
+The framework can also accommodate new programming models.
+
+Spark is written primarily in Scala for conciseness and efficiency. It supports Scala, Python, R, and Java. Its interactive Scala shell lets users query large datasets.
+
+\subsubsection{Spark Programming Interface}
+A developer writes a driver program that connects to a cluster of workers. There are two types of RDD operations.
+\begin{itemize}[nosep]
+  \item \textbf{Transformations} return a new RDD. Examples include \texttt{map}, \texttt{filter}, and \texttt{join}.
+  \item \textbf{Actions} return results to the driver or write data to storage. Examples include \texttt{reduce}, \texttt{count}, \texttt{collect}, and saving data to a file.
+\end{itemize}
+
+Spark evaluates transformations \textbf{lazily}, delaying computation until an action requires the result. This allows Spark to pipeline transformations. Developers can control each RDD's \textbf{partitioning} across workers and its \textbf{persistence} in memory or on disk.
+
+\subsubsection{Performance Evaluation}
+The comparison involved Hadoop, HadoopBinMem (Hadoop with in-memory HDFS), and Spark.
+\begin{itemize}
+  \item \textbf{First iteration.} All three systems loaded data from HDFS. Spark was faster than Hadoop in part because it avoided delays associated with Hadoop's heartbeat mechanism. HadoopBinMem was slowest because it ran an extra MapReduce job to convert the data to binary records and write them to in-memory HDFS.
+  \item \textbf{Later iterations.} Spark was considerably faster because it reused intermediate data in memory. Compared with HadoopBinMem, Spark incurred less overhead from the Hadoop software stack and HDFS and spent less time deserializing binary records into Java objects.
+\end{itemize}
