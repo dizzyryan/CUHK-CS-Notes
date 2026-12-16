@@ -1,0 +1,644 @@
+\section{Text Retrieval}
+We now consider two applications of MapReduce design patterns, starting with web search. The goal is to retrieve web pages, PDFs, and other documents relevant to a query while keeping query latency low as the collection grows.
+
+Web search involves three stages.
+\begin{enumerate}[nosep]
+  \item \textbf{Crawling.} Gather content from the web.
+  \item \textbf{Indexing.} Build a search index over the collected documents.
+  \item \textbf{Retrieval.} Find and rank documents for a given query.
+\end{enumerate}
+
+\subsection{Web Crawling}
+Large-scale web crawlers typically run as distributed systems. They must be able to
+\begin{itemize}[nosep]
+  \item fetch pages without overloading web servers,
+  \item prioritize which pages to fetch,
+  \item revisit frequently updated pages more often,
+  \item identify duplicate pages, and
+  \item handle content in multiple languages.
+\end{itemize}
+
+\subsection{Inverted Indexes}
+Most full-text search engines use an \textbf{inverted index} to find documents containing a given term. Each term maps to a \textbf{posting list}, which we can visualize as a linked list with one posting per document containing that term.
+
+A \textbf{posting} consists of a document ID and a payload.
+\begin{itemize}[nosep]
+  \item We assume that each \textbf{document ID} is a unique integer from \(1\) to \(N\), where \(N\) is the number of documents in the collection.
+  \item The \textbf{payload} can be empty for simple Boolean retrieval. It can also store the \textbf{term frequency} (tf), the number of times the term occurs in the document, or the positions at which it occurs.
+\end{itemize}
+
+Given a query, the retrieval engine fetches the posting lists for the query terms and traverses them to compute the result set.
+\begin{itemize}
+  \item \textbf{Boolean retrieval.} For two query terms, \texttt{AND} takes the intersection of the document IDs in the two lists, while \texttt{OR} takes their union. Only the document IDs are needed.
+  \item \textbf{Ranked retrieval.} The engine scores matching documents and returns the top \(k\) by score. The ranking model may use information from the payloads and consider term matches, term proximity, and term attributes.
+\end{itemize}
+
+\subsection{Construction of Inverted Indexes}
+A straightforward approach processes one document at a time, extracts useful terms, and updates their posting lists. Preprocessing may include removing stopwords and stripping affixes. Building the index this way on a single machine scales poorly for large collections.
+
+The baseline MapReduce implementation assumes that the documents are already preprocessed.
+\begin{enumerate}[nosep]
+  \item \textbf{Map.} The mapper receives the document ID \(n\) as the key and the document \(d\) as the value. It counts occurrences of each term \(t\) in \(d\) and emits one posting per distinct term, using \(t\) as the key.
+  \item \textbf{Shuffle and sort.} MapReduce groups the postings from all mappers by term, regardless of the contents of the payload.
+  \item \textbf{Reduce.} The reducer collects the postings for each term, sorts them by document ID, and writes the posting list to disk.
+\end{enumerate}
+
+\begin{algorithm}[H]
+  \DontPrintSemicolon
+  \SetNlSty{textnormal}{}{:}
+  \SetArgSty{textnormal}
+  \SetFuncSty{textsc}
+  \SetFuncArgSty{textnormal}
+  \renewcommand{\ProgSty}{\textnormal}
+
+  \SetKwProg{Class}{class}{}{}
+  \SetKwProg{Method}{method}{}{}
+  \SetKwFor{ForAll}{for all}{do}{}
+  \SetKwFunction{Emit}{Emit}
+  \SetKwFunction{Append}{Append}
+  \SetKwFunction{Sort}{Sort}
+  \caption{Inverted Index Construction}
+
+  \Class{\textsc{Mapper}}{
+    \Method{\textsc{Map}(docid \(n\), doc \(d\))}{
+      \(H \gets\) new \textsc{AssociativeArray}\;
+      \ForAll{term \(t \in\) doc \(d\)}{
+        \(H\{t\} \gets H\{t\} + 1\)\;
+      }
+      \ForAll{term \(t \in H\)}{
+        \Emit{term \(t\), posting \(\langle n, H\{t\} \rangle\)}\;
+      }
+    }
+  }
+
+  \BlankLine
+  \stepcounter{algocfproc}
+  \setcounter{AlgoLine}{0}
+
+  \Class{\textsc{Reducer}}{
+    \Method{\textsc{Reduce}(term \(t\), postings \([\langle n_1, f_1 \rangle, \langle n_2, f_2 \rangle, \dots]\))}{
+      \(P \gets\) new \textsc{List}\;
+      \ForAll{posting \(\langle n, f \rangle \in [\langle n_1, f_1 \rangle, \langle n_2, f_2 \rangle, \dots]\)}{
+        \Append{\(P, \langle n, f \rangle\)}\;
+      }
+      \Sort{\(P\)}\;
+      \Emit{term \(t\), postings \(P\)}\;
+    }
+  }
+\end{algorithm}
+
+Counting occurrences in \(H\) before emitting postings is an example of \textbf{in-mapper combining}. It reduces the number of intermediate records when a term occurs repeatedly in a document. A framework combiner must also keep the counts for different documents separate.
+
+\subsection{Revised Implementation}
+If retrieval requires posting lists in document ID order, sorting them once during index construction avoids sorting them for every query. The ranking model still determines which documents score highest for a given query.
+
+In the baseline implementation, MapReduce sorts the intermediate keys by term, but the postings for a given term can arrive in any order. The reducer buffers the entire list \(P\) for an in-memory sort. For a term that occurs in many documents, the list may exceed the reducer's available memory.
+
+We can use \textbf{value-to-key conversion} to let MapReduce sort the postings. For term \(t\) with frequency \(f\) in document \(n\), the baseline mapper emits \(t\) as the key and \(\langle n,f\rangle\) as the value. The revised mapper moves the document ID into the key \(\langle t,n\rangle\), leaving \(f\) as the value.
+
+A custom partitioner uses only \(t\) so that all postings for the same term reach the same reducer. The framework sorts the composite keys first by term and then by document ID. We can choose a different secondary sort field if the index requires a different posting order.
+
+\begin{algorithm}[H]
+    \DontPrintSemicolon
+    \SetNlSty{textnormal}{}{:}
+    \SetArgSty{textnormal}
+    \SetFuncSty{textsc}
+    \SetFuncArgSty{textnormal}
+    \SetCommentSty{textnormal}
+    \renewcommand{\ProgSty}{\textnormal}
+
+    \SetKwProg{Class}{class}{}{}
+    \SetKwProg{Method}{method}{}{}
+    \SetKwFor{ForAll}{for all}{do}{}
+    \SetKwFunction{Emit}{Emit}
+    \SetKwFunction{Add}{Add}
+    \SetKwComment{Note}{\(\triangleright\) }{}
+    \caption{Inverted Index Construction with Secondary Sorting}
+
+    \Class{\textsc{Mapper}}{
+      \Method{\textsc{Map}(docid \(n\), doc \(d\))}{
+        \(H \gets\) new \textsc{AssociativeArray}\;
+        \ForAll{term \(t \in\) doc \(d\)}{
+          \(H\{t\} \gets H\{t\} + 1\)\;
+        }
+        \ForAll{term \(t \in H\)}{
+          \Emit{tuple \(\langle t, n \rangle\), tf \(H\{t\}\)}\;
+        }
+      }
+    }
+
+    \BlankLine
+    \stepcounter{algocfproc}
+    \setcounter{AlgoLine}{0}
+
+    \Class{\textsc{Reducer}}{
+      \Method{\textsc{Initialize}}{
+        \(t_{\mathrm{prev}} \gets \emptyset\)\;
+        \(P \gets\) new \textsc{PostingsList}\;
+      }
+
+      \Method{\textsc{Reduce}(tuple \(\langle t, n \rangle\), tf \([f]\))}{
+        \If{\(t \neq t_{\mathrm{prev}} \land t_{\mathrm{prev}} \neq \emptyset\)}{
+          \Emit{term \(t_{\mathrm{prev}}\), postings \(P\)}
+          \Note*[r]{Emit the completed posting list}
+          \(P\).\textsc{Reset}()\;
+        }
+        \(P\).\Add{\(\langle n, f \rangle\)}\;
+        \(t_{\mathrm{prev}} \gets t\)\;
+      }
+
+      \Method{\textsc{Close}}{
+        \lIf{\(t_{\mathrm{prev}} \neq \emptyset\)}{\Emit{term \(t_{\mathrm{prev}}\), postings \(P\)}}
+      }
+    }
+\end{algorithm}
+
+The reducer receives the postings in order, so it can write them to disk as they arrive. If \(P\) stores the entire list in memory until \textsc{Emit}, the reducer still needs enough space for all postings of the current term.
+
+\subsection{Retrieval}
+MapReduce suits batch operations such as index construction because it optimizes \textbf{throughput}, the amount of data processed per unit of time. It is a poor fit for interactive retrieval, where the priority is to minimize \textbf{latency}, the time it takes to answer a query.
+
+Looking up and traversing posting lists directly in HDFS can be slow. Lists stored in different locations may require many random disk seeks and network round trips.
+
+For \textbf{distributed retrieval}, we can partition the index across servers in two ways.
+\begin{itemize}
+  \item \textbf{Document partitioning.} Each server indexes a subset of the documents. Several servers can search for the same query term in parallel, which can reduce query latency.
+  \item \textbf{Term partitioning.} Each server indexes a subset of the terms across the entire collection. Keeping each term's posting list on one server generally reduces the number of disk seeks. Popular terms can create hot spots on the servers that handle them.
+\end{itemize}
+
+
+\section{Graph Algorithms}
+For graph definitions and examples of real-world graph problems, see the \href{https://cuhk-archive.ryansloom.com/files/CSCI2100.pdf#page=45}{CSCI2100 notes}. Here we focus on finding shortest paths.
+
+Graph algorithms typically involve two operations.
+\begin{enumerate}[nosep]
+  \item \textbf{Local computation.} Compute a result at each node using its attributes, the attributes of its edges, and the local link structure.
+  \item \textbf{Propagation.} Pass partial results along edges to traverse the graph.
+\end{enumerate}
+
+A large graph may exceed the memory of a single machine. To distribute the computation with MapReduce, we need to decide how to represent the graph and how to traverse it.
+
+\subsection{Adjacency Matrices and Adjacency Lists}
+The following directed graph is represented by an adjacency matrix and a set of outgoing adjacency lists.
+
+\begin{center}
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[
+  vertex/.style={circle, draw, line width=.65pt, minimum size=10.6pt,
+                 top color=gray!10, bottom color=gray!45},
+  vertex name/.style={font=\itshape},
+  directed edge/.style={line width=.95pt, -{Straight Barb[length=5.8pt,width=6pt]}},
+  caption/.style={}
+]
+  % Directed graph
+  \begin{scope}[scale around={0.85:(2.8,2.15)}, transform shape]
+    \node[vertex] (v1) at (0.00,3.36) {};
+    \node[vertex] (v2) at (3.55,4.30) {};
+    \node[vertex] (v3) at (5.42,1.31) {};
+    \node[vertex] (v4) at (0.38,0.00) {};
+    \node[vertex] (v5) at (2.43,1.87) {};
+
+    \node[vertex name] at (-.25,3.73) {n\textsubscript{1}};
+    \node[vertex name] at (3.70,4.65) {n\textsubscript{2}};
+    \node[vertex name] at (5.83,1.12) {n\textsubscript{3}};
+    \node[vertex name] at (0.20,-.37) {n\textsubscript{4}};
+    \node[vertex name] at (2.67,1.47) {n\textsubscript{5}};
+
+    \foreach \src/\dst in {1/2,1/4,2/3,3/4,4/5,5/1,5/3}
+      \draw[directed edge] (v\src) -- (v\dst);
+    % Offset the two opposing arrows so both directions are visible.
+    \draw[directed edge] (v2.224) -- (v5.86);
+    \draw[directed edge] (v5.44)  -- (v2.266);
+  \end{scope}
+
+  % Adjacency matrix. Each row is the source and each column the destination.
+  \begin{scope}[shift={(8.02,3.87)},x=.84cm,y=-.685cm]
+    \draw[line width=.55pt] (0,0) grid[xstep=.84cm,ystep=.685cm] (5,5);
+    \foreach \i in {1,...,5} {
+      \node[vertex name] at (\i-.5,-.46) {n\textsubscript{\i}};
+      \node[vertex name] at (-.48,\i-.5) {n\textsubscript{\i}};
+    }
+    \foreach \row [count=\i] in {
+      {0,1,0,1,0},
+      {0,0,1,0,1},
+      {0,0,0,1,0},
+      {0,0,0,0,1},
+      {1,1,1,0,0}} {
+      \foreach \cellvalue [count=\j] in \row
+        \node at (\j-.5,\i-.5) {\cellvalue};
+    }
+  \end{scope}
+
+  % Outgoing adjacency lists
+  \foreach \i/\neighbors in {1/{2,4},2/{3,5},3/{4},4/{5},5/{1,2,3}} {
+    \node[vertex name] at (14.19,{3.87-(\i-.5)*.685}) {n\textsubscript{\i}};
+    \node[anchor=west] at (14.87,{3.87-(\i-.5)*.685}) {%
+      [\foreach \j [count=\k] in \neighbors {%
+        \ifnum\k>1 ,\space\fi\textit{n}\textsubscript{\j}}]};
+  }
+  \node[caption] at (9.92,-.33)  {adjacency matrix};
+  \node[caption] at (15.35,-.33) {adjacency lists};
+\end{tikzpicture}%
+}
+\end{center}
+
+For a graph with positive edge weights, we can replace each \(1\) in the matrix with the corresponding weight. In an adjacency list, we can use an associative array that maps each neighbor to the weight of the edge leading to it.
+
+An \textbf{adjacency matrix} is easy to manipulate using linear algebra and simplifies the implementation of many algorithms. For \(n\) vertices, the full matrix takes \(O(n^2)\) space. It can be difficult to store on one machine or to partition for distributed processing. In a \textbf{sparse graph}, the number of edges is much smaller than the number of possible edges, so most entries are zero.
+
+\textbf{Adjacency lists} are more compact for sparse graphs and make it easy to traverse outgoing edges. To find all incoming edges of a vertex using only outgoing lists, we may need to scan every list. In MapReduce, we can use the destination node as the key. During the shuffle and sort, the framework then groups all incoming edges of that node at the same reducer.
+
+In the \textbf{single-source shortest-path problem}, we seek paths from one source to all other reachable nodes. Depending on the problem, we minimize either the total edge weight or the number of hops.
+
+\subsection{Dijkstra's Algorithm}
+Dijkstra's algorithm finds minimum-cost paths when all edge weights are nonnegative. A path with more hops can have a lower total cost.
+
+Initially, the source \(s\) has distance \(0\), and all other vertices have distance \(\infty\). The priority queue \(Q\) starts with all vertices in \(V\), each with priority equal to its current distance \(d[v]\).
+
+\begin{algorithm}[H]
+    \DontPrintSemicolon
+    \SetNlSty{textnormal}{}{:}
+    \SetArgSty{textnormal}
+    \SetFuncSty{textsc}
+    \SetFuncArgSty{textnormal}
+    \renewcommand{\ProgSty}{\textnormal}
+
+    \SetKwProg{Fn}{}{}{}
+    \SetKwFor{ForAll}{for all}{do}{}
+    \SetKwFunction{Dijkstra}{Dijkstra}
+    \SetKwFunction{ExtractMin}{ExtractMin}
+    \caption{Dijkstra's Algorithm}
+
+    \Fn{\Dijkstra{\(G, w, s\)}}{
+      \ForAll{vertex \(v \in V\)}{
+        \(d[v] \gets \infty\)\;
+      }
+      \(d[s] \gets 0\)\;
+      \(Q \gets V\)\;
+      \While{\(Q \neq \emptyset\)}{
+        \(u \gets\) \ExtractMin{\(Q\)}\;
+        \ForAll{vertex \(v \in u\).\textsc{AdjacencyList}}{
+          \If{\(d[v] > d[u] + w(u, v)\)}{
+            \(d[v] \gets d[u] + w(u, v)\)\;
+          }
+        }
+      }
+    }
+\end{algorithm}
+
+At each iteration, \textsc{ExtractMin} removes the vertex \(u\) with the smallest tentative distance from the source. Its distance is now final. For each outgoing edge \((u,v)\), we update \(d[v]\) and its priority in \(Q\) if the path through \(u\) is cheaper.
+
+\begin{center}
+\resizebox{0.96\linewidth}{!}{%
+\begin{tikzpicture}[
+    font=\footnotesize,
+    inner sep=1.4pt,
+    vertex/.style={
+        circle, draw,
+        minimum size=8mm,
+        inner sep=0pt,
+    },
+    pending/.style={
+        top color=black!5,
+        bottom color=black!22
+    },
+    current/.style={pending, line width=1.35pt},
+    done/.style={fill=black, text=white},
+    arrow/.style={
+        line width=.65pt,
+        shorten <=1.5pt,
+        shorten >=1.5pt,
+        -{Straight Barb[length=4.5pt,width=4.5pt]}
+    }
+]
+
+\foreach \panel/\dx/\dy/\data in {
+    a/0/0/{0/current,\infty/pending,\infty/pending,\infty/pending,\infty/pending},
+    b/5.45/0/{0/done,10/pending,5/current,\infty/pending,\infty/pending},
+    c/10.9/0/{0/done,8/pending,5/done,14/pending,7/current},
+    d/0/-5.25/{0/done,8/current,5/done,13/pending,7/done},
+    e/5.45/-5.25/{0/done,8/done,5/done,9/current,7/done},
+    f/10.9/-5.25/{0/done,8/done,5/done,9/done,7/done}}{
+
+    \begin{scope}[shift={(\dx,\dy)}]
+
+        % Vertex positions
+        \coordinate (p1) at (0,0);
+        \coordinate (p2) at (1.65,1.28);
+        \coordinate (p3) at (1.65,-1.43);
+        \coordinate (p4) at (3.85,1.28);
+        \coordinate (p5) at (3.85,-1.43);
+
+        % Vertices and distances
+        \foreach \val/\state [count=\i] in \data
+            \node[vertex,\state] (v\i) at (p\i)
+                {$\mathsf{\val}$};
+
+        % Vertex labels
+        \foreach \i/\offset in {
+            1/-6mm,2/6mm,3/-6mm,4/6mm,5/-6mm}
+            \node[font=\small]
+                at ([yshift=\offset]v\i.center)
+                {$\boldsymbol{n_{\i}}$};
+
+        % Directed edges
+        \draw[arrow] (v1) -- node[above left] {10} (v2);
+        \draw[arrow] (v1) -- node[below left] {5} (v3);
+        \draw[arrow] (v2) -- node[above] {1} (v4);
+        \draw[arrow] (v3) -- node[below] {2} (v5);
+
+        % Diagonal edges
+        \draw[arrow] (v3.35)
+            -- node[pos=.76,left] {9} (v4.235);
+        \draw[arrow] (v5.147)
+            -- node[pos=.09,above] {7} (v1.357);
+
+        % Parallel opposing edges
+        \foreach \u/\v/\down/\up in {2/3/2/3,4/5/4/6}{
+            \draw[arrow] (v\u.245)
+                -- node[left] {\down} (v\v.115);
+            \draw[arrow] (v\v.65)
+                -- node[right] {\up} (v\u.295);
+        }
+
+        % Subfigure labels
+        \node[font=\normalsize]
+            at (2.75,-2.46) {(\panel)};
+
+    \end{scope}
+}
+\end{tikzpicture}%
+}
+\end{center}
+
+This version of Dijkstra's algorithm is sequential. The choice of the next vertex depends on the distance updates from the current iteration. Independent mappers do not share a continuously updated global priority queue, so this approach is difficult to parallelize in MapReduce.
+
+An alternative is to process many nodes in parallel and revisit them over successive iterations.
+
+\subsection{Breadth-First Search}
+\textbf{Breadth-first search (BFS)} finds paths with the fewest hops. When every edge has weight \(1\), the hop count is also the path cost.
+
+If \(b\) appears in the outgoing adjacency list of \(a\), then \(b\) is a direct neighbor of \(a\). Starting with \(\operatorname{DistanceTo}(s)=0\), we have \(\operatorname{DistanceTo}(p)=1\) for each outgoing neighbor \(p \neq s\) of the source. For a reachable node \(n \neq s\), let \(M\) be the set of nodes with an edge to \(n\). Then
+\[
+  \operatorname{DistanceTo}(n)
+  = 1 + \min_{m\in M} \operatorname{DistanceTo}(m).
+\]
+BFS expands the search frontier one hop at a time. When it first discovers a node, it has already found the minimum hop count from the source.
+
+\subsubsection{Parallel BFS in MapReduce}
+Each iteration is a MapReduce job. The key is the node ID \(n\), and the value is a node record \(N=\langle d,A\rangle\) containing the current distance \(d\) from the source and the outgoing adjacency list \(A\). Initially, only the source has a finite distance.
+
+\begin{enumerate}[nosep]
+  \item \textbf{Map.} Emit \((n,N)\) to preserve the graph structure and the current distance. For each neighbor \(m\) in \(A\), emit \((m,d+1)\).
+  \item \textbf{Shuffle and sort.} Group each node record and the candidate distances from its incoming edges by destination node ID.
+  \item \textbf{Reduce.} Recover the node record and take the minimum of its current distance and all candidate distances. Emit the updated record for the next iteration.
+\end{enumerate}
+
+The reducer uses \textsc{IsNode} to check a flag that distinguishes node records from candidate distances.
+
+\begin{algorithm}[H]
+    \DontPrintSemicolon
+    \SetNlSty{textnormal}{}{:}
+    \SetArgSty{textnormal}
+    \SetFuncSty{textsc}
+    \SetFuncArgSty{textnormal}
+    \SetCommentSty{textnormal}
+    \renewcommand{\ProgSty}{\textnormal}
+
+    \SetKwProg{Class}{class}{}{}
+    \SetKwProg{Method}{method}{}{}
+    \SetKwFor{ForAll}{for all}{do}{}
+    \SetKwFunction{Emit}{Emit}
+    \SetKwFunction{IsNode}{IsNode}
+    \SetKwComment{Note}{\(\triangleright\) }{}
+    \caption{Single-Source Shortest Paths with MapReduce}
+
+    \Class{\textsc{Mapper}}{
+      \Method{\textsc{Map}(nid \(n\), node \(N\))}{
+        \(d \gets N\).\textsc{Distance}\;
+        \Emit{nid \(n\), \(N\)}
+        \Note*[r]{Pass along graph structure}
+        \ForAll{nid \(m \in N\).\textsc{AdjacencyList}}{
+          \Emit{nid \(m\), \(d + 1\)}
+          \Note*[r]{Propose a distance to each neighbor}
+        }
+      }
+    }
+
+    \BlankLine
+    \stepcounter{algocfproc}
+    \setcounter{AlgoLine}{0}
+
+    \Class{\textsc{Reducer}}{
+      \Method{\textsc{Reduce}(nid \(m\), \([x_1, x_2, \dots]\))}{
+        \(d_{\min} \gets \infty\)\;
+        \(M \gets \emptyset\)\;
+        \ForAll{value \(x \in [x_1, x_2, \dots]\)}{
+          \uIf{\IsNode{\(x\)}}{
+            \(M \gets x\)
+            \Note*[r]{Recover graph structure}
+          }
+          \ElseIf(\Note*[f]{Check the candidate distance}){\(x < d_{\min}\)}{
+            \(d_{\min} \gets x\)\;
+          }
+        }
+        \(M\).\textsc{Distance} \(\gets \min(M.\text{\textsc{Distance}}, d_{\min})\)
+        \Note*[r]{Update shortest distance}
+        \Emit{nid \(m\), node \(M\)}\;
+      }
+    }
+\end{algorithm}
+
+In this implementation, the mappers process every node in each iteration, including previously discovered nodes. Since the frontier advances one hop per job, the number of jobs needed to discover all reachable nodes depends on the greatest hop distance from the source. Even in a social network where ``six degrees of separation'' is typical, some nodes may be more than six hops away.
+
+\textbf{Stopping criterion.} With unit edge weights, we can stop once all nodes have finite distances. If some nodes are unreachable, their distances remain infinite. A more general test is to count how many distances decrease in each job. An external driver checks this counter and submits another job only if the count is positive.
+
+\subsubsection{Example of Parallel BFS}
+Consider the following directed graph with source \(n_0\) and unit edge weights.
+
+\begin{center}
+\begin{tikzpicture}[
+    vertex/.style={
+        circle,
+        draw,
+        fill=cyan!20
+    },
+    >=Stealth,
+    ->,
+    thick
+]
+    \node[vertex] (n0) at (0,0) {$n_0$};
+    \node[vertex] (n1) at (-1.5,-1.5) {$n_1$};
+    \node[vertex] (n2) at (1.5,-1.5) {$n_2$};
+    \node[vertex] (n3) at (-3,-3) {$n_3$};
+    \node[vertex] (n4) at (0,-3) {$n_4$};
+
+    \draw (n0) -- (n1);
+    \draw (n0) -- (n2);
+    \draw (n1) -- (n3);
+    \draw (n1) -- (n4);
+    \draw (n2) -- (n4);
+\end{tikzpicture}
+\end{center}
+
+\paragraph{Initialization}
+
+Each node is represented by a key-value pair \((n,N)\), where \(n\) is the node ID and \(N = \langle d, A \rangle\) contains the current distance \(d\) and the adjacency list \(A\).
+
+Initially, the distance of the source node is set to 0, while the distances of all other nodes are set to infinity.
+
+\[
+\begin{aligned}
+(n_0, N_0) &= (n_0, \langle 0, [n_1,n_2] \rangle) \\
+(n_1, N_1) &= (n_1, \langle \infty, [n_3,n_4] \rangle) \\
+(n_2, N_2) &= (n_2, \langle \infty, [n_4] \rangle) \\
+(n_3, N_3) &= (n_3, \langle \infty, [] \rangle) \\
+(n_4, N_4) &= (n_4, \langle \infty, [] \rangle)
+\end{aligned}
+\]
+
+\paragraph{Iteration 1}
+
+\textbf{Map Phase.}
+Each mapper preserves the graph structure by emitting \((n,N)\), and propagates the candidate distance \(d+1\) to each neighboring node.
+
+\[
+\begin{aligned}
+\operatorname{Map}(n_0,N_0)
+    &\to (n_0,N_0), (n_1,1), (n_2,1) \\
+\operatorname{Map}(n_1,N_1)
+    &\to (n_1,N_1), (n_3,\infty), (n_4,\infty) \\
+\operatorname{Map}(n_2,N_2)
+    &\to (n_2,N_2), (n_4,\infty) \\
+\operatorname{Map}(n_3,N_3)
+    &\to (n_3,N_3) \\
+\operatorname{Map}(n_4,N_4)
+    &\to (n_4,N_4)
+\end{aligned}
+\]
+Notice that the mapper also emits the node record \(N\) to preserve the graph structure and pass this information to the reducer, which may run on a different machine. Since both node records and candidate distances must share the same intermediate value type, we use a flag to distinguish between them. The reducer can then identify the node record using \textsc{IsNode}.
+
+Also, multiple mappers may run in parallel, each calling \texttt{map()} once for every node assigned to it. This is the brute-force approach mentioned earlier, where every node is processed in each iteration, including those already visited in previous iterations.
+
+\textbf{Shuffle and Sort Phase.}
+All intermediate values associated with the same node ID are grouped together.
+\[
+\begin{aligned}
+n_0 &\to [N_0] \\
+n_1 &\to [N_1,1] \\
+n_2 &\to [N_2,1] \\
+n_3 &\to [N_3,\infty] \\
+n_4 &\to [N_4,\infty,\infty]
+\end{aligned}
+\]
+
+\textbf{Reduce Phase.}
+Each reducer recovers the graph structure and updates the distance by taking the minimum of the existing distance and all candidate distances.
+
+\[
+\begin{aligned}
+d(n_0) &= 0 \\
+d(n_1) &= \min\{\infty,1\} = 1 \\
+d(n_2) &= \min\{\infty,1\} = 1 \\
+d(n_3) &= \min\{\infty,\infty\} = \infty \\
+d(n_4) &= \min\{\infty,\infty,\infty\} = \infty
+\end{aligned}
+\]
+
+The reducers emit the updated node objects:
+
+\[
+\begin{aligned}
+(n_0,N_0) &= (n_0,\langle 0,[n_1,n_2]\rangle) \\
+(n_1,N_1) &= (n_1,\langle 1,[n_3,n_4]\rangle) \\
+(n_2,N_2) &= (n_2,\langle 1,[n_4]\rangle) \\
+(n_3,N_3) &= (n_3,\langle \infty,[]\rangle) \\
+(n_4,N_4) &= (n_4,\langle \infty,[]\rangle)
+\end{aligned}
+\]
+
+The output will be written to HDFS and becomes the input of the next MapReduce job.
+
+\paragraph{Iteration 2}
+
+\textbf{Map Phase.}
+Since the distances of \(n_1\) and \(n_2\) have been updated, they can now propagate finite candidate distances to their neighboring nodes.
+
+\[
+\begin{aligned}
+\operatorname{Map}(n_0,N_0)
+    &\to (n_0,N_0), (n_1,1), (n_2,1) \\
+\operatorname{Map}(n_1,N_1)
+    &\to (n_1,N_1), (n_3,2), (n_4,2) \\
+\operatorname{Map}(n_2,N_2)
+    &\to (n_2,N_2), (n_4,2) \\
+\operatorname{Map}(n_3,N_3)
+    &\to (n_3,N_3) \\
+\operatorname{Map}(n_4,N_4)
+    &\to (n_4,N_4)
+\end{aligned}
+\]
+
+\textbf{Shuffle and Sort Phase.}
+
+\[
+\begin{aligned}
+n_0 &\to [N_0] \\
+n_1 &\to [N_1,1] \\
+n_2 &\to [N_2,1] \\
+n_3 &\to [N_3,2] \\
+n_4 &\to [N_4,2,2]
+\end{aligned}
+\]
+
+\textbf{Reduce Phase.}
+
+\[
+\begin{aligned}
+d(n_0) &= 0 \\
+d(n_1) &= \min\{1,1\} = 1 \\
+d(n_2) &= \min\{1,1\} = 1 \\
+d(n_3) &= \min\{\infty,2\} = 2 \\
+d(n_4) &= \min\{\infty,2,2\} = 2
+\end{aligned}
+\]
+
+Notice that \(n_4\) receives two candidate distances, one from \(n_1\) and another from \(n_2\). The reducer selects the minimum among them.
+
+\paragraph{Iteration 3}
+
+Another MapReduce job is executed. Since no distance is further updated, the algorithm has converged and terminates.
+
+\paragraph{Summary.}
+The table shows how the distances from \(n_0\) change across iterations.
+\[
+\begin{array}{c|cccc}
+\hline
+\text{Node} & \text{Initial} & \text{Iter. 1}
+            & \text{Iter. 2} & \text{Iter. 3} \\
+\hline
+n_0 & 0      & 0      & 0 & 0 \\
+n_1 & \infty & 1      & 1 & 1 \\
+n_2 & \infty & 1      & 1 & 1 \\
+n_3 & \infty & \infty & 2 & 2 \\
+n_4 & \infty & \infty & 2 & 2 \\
+\hline
+\end{array}
+\]
+
+To recover an actual path, we can send the predecessor's ID along with each candidate distance. When a shorter path is found, the reducer records the corresponding predecessor. We can then trace the path back to the source.
+
+\subsection{Extension to Weighted Edges}
+Assume that all edge weights are positive, which rules out negative cycles. We store each edge weight \(w\) in the adjacency list. For an edge to \(m\), the mapper emits \((m,d+w)\) in place of \((m,d+1)\). The reducer still keeps the smallest distance.
+
+With unequal weights, a node's first finite distance may improve later because a path with more hops can cost less. Each distance can only decrease or stay the same. The driver can therefore stop when a complete iteration produces no changes, even if some distances are still infinite.
+
+In the worst case, a shortest path uses \(|V|-1\) edges, so the algorithm may need \(|V|-1\) iterations to find all shortest distances. A further iteration may be needed to confirm convergence. We can also stop after a fixed number of iterations. If we stop too early, some distances may still be overestimates or infinite.
+
+\subsection{Key Points of Graph Algorithms in MapReduce}
+\begin{itemize}[nosep]
+  \item Represent the graph with adjacency lists and pass the node records between iterations.
+  \item Perform local computations in the mapper and send partial results along outgoing edges, using the destination node ID as the key.
+  \item Aggregate the contributions from incoming edges in the reducer.
+  \item Use an external driver to run successive jobs until the algorithm converges.
+\end{itemize}
