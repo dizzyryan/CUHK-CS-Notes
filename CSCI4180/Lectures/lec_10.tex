@@ -10,7 +10,7 @@ On many web sites, most requests are for recent content. Photo requests have a \
 The upload tier scaled each photo and saved the images on commercial Network File System (NFS) storage appliances. A separate photo serving tier handled HTTP requests.
 
 Storing each image as a file generated so many directory entries and inodes that the metadata could not fit in the storage tier's cache. Even with the optimized layout, fetching an uncached image could require three disk I/Os.
-\begin{enumerate}[nosep]
+\begin{enumerate}
   \item Read the directory metadata to locate the file.
   \item Read the inode to determine where the data resides.
   \item Read the image itself.
@@ -35,7 +35,7 @@ The Cache admits a fetched image only if the request came directly from a browse
 \subsubsection{Store and Index Files}
 A \textbf{store file} consists of a superblock followed by a sequence of \textbf{needles}. Each needle represents one image. New needles are appended to the end of the file.
 
-\begin{itemize}[nosep]
+\begin{itemize}
   \item A 64-bit key identifies the photo. An alternate key identifies the image size.
   \item A random cookie makes it difficult to retrieve an image by guessing its ID.
   \item The needle also contains flags including a deletion flag, the data size, the image data, a checksum, and header and footer markers for recovery.
@@ -63,7 +63,7 @@ The Haystack Cache hit rate was generally around \(80\%\)--\(90\%\) for eligible
 \subsection{Warm BLOB Storage}
 A \textbf{binary large object (BLOB)} is created once, can be read many times, and may be deleted. Its contents are immutable. Examples include photos, videos, documents, and heap dumps. Their sizes and access frequencies vary considerably.
 
-\begin{itemize}[nosep]
+\begin{itemize}
   \item \textbf{Hot} BLOBs receive frequent requests.
   \item \textbf{Warm} BLOBs receive relatively few requests but still need to be readily accessible.
   \item \textbf{Cold} BLOBs are rarely accessed. Retrieval may take hours or days.

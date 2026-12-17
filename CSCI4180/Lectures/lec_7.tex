@@ -1,13 +1,14 @@
 \section{More on Key-Value Stores}
 \subsection{Consistency and Availability}
-Suppose initially \(x=y=0\). Process \(A\) writes \(1\) to \(x\), writes \(1\) to \(y\), and reads \(x\). Process \(B\) repeatedly reads \(y\) until it sees \(1\), then reads \(x\).
+Suppose initially \(x=y=0\). Process \(A\) writes \(1\) to \(x\), writes \(1\) to \(y\), and prints the value of \(x\). Process \(B\) repeatedly reads \(y\) until it sees \(1\), then prints the value of \(x\).
 
 Under \textbf{strict consistency}, each read returns the result of the most recent write to that item. If the operations take effect in program order, both processes print \(1\).
 
-A memory barrier can enforce ordering on a single machine. With replication, \(B\) may see the update to \(y\) before the update to \(x\) reaches the replica it reads from. Hence, \(B\) may print \(0\). Even \(A\) needs a guarantee that it can read its own writes.
+On a single machine, memory barriers can enforce the required ordering of reads and writes. With replication, \(B\) may see the update to \(y\) before the update to \(x\) reaches the replica from which it reads \(x\). Hence, \(B\) may print \(0\). Even \(A\) needs a guarantee that it can read its own writes.
 
 \subsubsection{CAP Theorem}
-\begin{itemize}[nosep]
+The \textbf{CAP theorem} concerns three desirable properties of a distributed system.
+\begin{itemize}
   \item \textbf{Consistency (C).} A replicated data item appears as a single copy. Once a write completes, subsequent reads see that write or a later one.
   \item \textbf{Availability (A).} Every request received by a non-failing node eventually completes.
   \item \textbf{Partition tolerance (P).} The system continues to operate even when groups of nodes cannot communicate with one another.
@@ -15,37 +16,48 @@ A memory barrier can enforce ordering on a single machine. With replication, \(B
 
 Suppose a network partition separates two replicas. A client completes a write on one side, and another client reads from the other side. The second replica cannot learn the new value. If it returns the old value, we lose consistency. If it waits for communication to resume, we cannot guarantee availability.
 
-The \textbf{CAP theorem} states that in the presence of a network partition, we cannot guarantee both consistency and availability.
+Hence, during a network partition, we cannot guarantee both consistency and availability.
 \begin{itemize}
   \item \textbf{CP.} A distributed database can block updates that require confirmation from unreachable replicas. This preserves consistency at the expense of availability.
   \item \textbf{AP.} DNS servers can continue answering queries using locally available mappings. Different servers may return different answers. A mapping can also be invalid even if all servers agree on it.
-  \item \textbf{CA.} A single-node database can provide both properties while the node is running. There are no separate replicas to keep consistent across a partition.
+  \item \textbf{CA.} A single-node database can provide consistency and availability while the node is running. There are no separate replicas to keep consistent across a partition.
 \end{itemize}
 
-Partitions are relatively rare and may appear as long delays. During normal operation we can provide both consistency and availability. On detecting a partition, a system can restrict certain operations, allow others to proceed, and reconcile the replicas when connectivity is restored. The choice can depend on both the operation and the data.
+Partitions are relatively rare and may appear as long delays. During normal operation, we can provide both consistency and availability. On detecting a partition, a system can restrict certain operations, allow others to proceed, and reconcile the replicas when connectivity is restored. The choice can depend on both the operation and the data.
 
 \subsection{Amazon Dynamo}
-\textbf{Dynamo} is a highly available, distributed key-value store. Many Amazon services need only simple reads and writes by primary key, typically on objects smaller than 1~MB. BigTable organizes rows and column families on top of GFS. Dynamo organizes objects using a \textbf{distributed hash table}.
+\textbf{Dynamo} is a highly available distributed key-value store. Many Amazon services need only simple reads and writes by primary key, typically on objects smaller than 1~MB.
+
+BigTable organizes rows and column families on top of GFS and provides strong consistency for single-row operations. Dynamo organizes objects using a \textbf{distributed hash table} and favors write availability when replicas cannot communicate.
 
 \subsubsection{Design Goals}
 With millions of components, failures are common. Dynamo aims to remain \textbf{writable} even when servers fail or the network is partitioned. For example, we would like to accept an update to a shopping cart even if some replicas are unavailable. We can resolve conflicting versions when the cart is next read.
 
 At least \(99.9\%\) of reads and writes should complete within a few hundred milliseconds. Routing a request through many intermediate nodes makes this difficult. Dynamo assumes that the nodes operate under a single administrative authority.
 
-\begin{itemize}[nosep]
+\begin{itemize}
   \item \textbf{Incremental scalability.} We can expand the system one node at a time.
-  \item \textbf{Symmetry and decentralization.} All nodes have the same responsibilities. The system avoids relying on a central coordinator.
+  \item \textbf{Symmetry and decentralization.} All nodes have the same responsibilities. Unlike BigTable, Dynamo has no central master.
   \item \textbf{Heterogeneity.} A more capable server should handle a larger share of the workload.
 \end{itemize}
 
 \subsubsection{Consistent Hashing}
-Suppose we number \(n\) servers from \(0\) to \(n-1\). We want a deterministic, efficient hash function that distributes objects evenly across the servers. One possibility is to compute a 128-bit identifier using MD5 and store key \(x\) on server
+Suppose we want to distribute \(k\) objects \(\{o_1,o_2,\ldots,o_k\}\) among \(n\) servers numbered \(0,1,\ldots,n-1\). For an object with key \(x\), we use a hash function \(h\) to select the server \(i=h(x)\) that stores the object.
+
+We want \(h\) to satisfy three requirements.
+\begin{enumerate}
+  \item \textbf{Determinism.} For a fixed set of servers, the same key always maps to the same server.
+  \item \textbf{Efficiency.} We should be able to compute \(h(x)\) quickly.
+  \item \textbf{Uniformity.} The keys should be distributed roughly evenly among the servers.
+\end{enumerate}
+
+One possibility is to compute a 128-bit identifier using MD5 and take the remainder modulo \(n\).
 \[
   h(x)=\operatorname{MD5}(x)\bmod n.
 \]
-Adding a server changes the divisor to \(n+1\). Many keys now map to different servers, even among the original \(n\) servers.
+This scheme makes incremental scaling expensive. Adding a server changes the divisor from \(n\) to \(n+1\). Many objects must then move even between the original \(n\) servers.
 
-With \textbf{consistent hashing}, we arrange the identifiers of nodes and keys on a ring. The \textbf{successor} of an identifier is the first node at or after it in the clockwise direction. Each node is responsible for the interval from its predecessor, exclusive, to itself, inclusive.
+With \textbf{consistent hashing}, \(h(x)\) identifies a position on a ring whose size is independent of the number of servers. We store the object at the \textbf{successor} of \(h(x)\), i.e., the first node at or after that position in the clockwise direction. Each node is responsible for the interval from its predecessor, exclusive, to itself, inclusive.
 
 Suppose the ring contains nodes \(10,20,30,40,50,60\). Consider the range initially assigned to node \(30\).
 \begin{center}
@@ -76,19 +88,22 @@ Suppose the ring contains nodes \(10,20,30,40,50,60\). Consider the range initia
   \end{tikzpicture}
 \end{center}
 
-\begin{itemize}[nosep]
+\begin{itemize}
   \item \textbf{Node join.} Node \(30\) is responsible for \((20,30]\). When node \(26\) joins, only the keys in \((20,26]\) move from node \(30\) to node \(26\).
   \item \textbf{Node departure.} If node \(26\) leaves, its successor, node \(30\), takes over its range. We update the routing information whenever membership changes.
   \item \textbf{Replication.} We store an object at the successor of its hash and the next \(N-1\) nodes clockwise. On the original ring, if \(h(x)=15\) and \(N=3\), nodes \(20,30,40\) store the object.
 \end{itemize}
 
 \subsubsection{Client-Side Consistency}
-Replication improves availability and read performance. However, waiting for every replica to apply an update delays writes and may block them altogether if a replica fails.
+Replication can improve availability and read performance. However, waiting for every replica to apply an update delays writes and may block them altogether if a replica fails.
 
-With \textbf{strong consistency}, a read following a completed update returns the updated value in the absence of further writes. With \textbf{eventual consistency}, the read may return an older value. If updates stop, the replicas eventually converge.
+\begin{itemize}
+  \item With \textbf{strong consistency}, a read following a completed write returns the updated value in the absence of further writes. This does not require every replica to have applied the write by the time it completes.
+  \item With \textbf{eventual consistency}, a read may still return an older value after a write completes. If updates stop and the replicas can communicate again, they eventually converge.
+\end{itemize}
 
 We can give individual clients additional guarantees while updates propagate.
-\begin{itemize}[nosep]
+\begin{itemize}
   \item \textbf{Causal consistency.} If \(A\) informs \(B\) of an update, a subsequent read by \(B\) sees that update or a later one. A subsequent write by \(B\) supersedes the earlier write.
   \item \textbf{Read-your-writes consistency.} After updating an item, a process never reads a version older than its own update. This is a special case of causal consistency.
   \item \textbf{Session consistency.} Read-your-writes consistency holds within a session. The guarantee need not carry over to a new session.
@@ -99,7 +114,7 @@ We can give individual clients additional guarantees while updates propagate.
 \subsubsection{Server-Side Consistency}
 An application can configure three parameters to balance latency, throughput, availability, durability, and cost. Let \(N\) be the number of replicas, \(W\) the number of acknowledgements required to complete a write, and \(R\) the number of replica responses required for a read.
 
-For a fixed set of \(N\) replicas, if \(W+R>N\), every \textbf{read quorum} overlaps every \textbf{write quorum}. Hence, after a write completes, at least one of the \(R\) responses reflects the write or a later update. We still need to compare versions and resolve any conflicts.
+For a fixed set of \(N\) replicas, if \(W+R>N\), every \textbf{read quorum} overlaps every \textbf{write quorum}. Hence, a read following a completed write receives at least one response from a replica that acknowledged the write. Overlap alone does not guarantee strong consistency. We still need to compare versions and resolve any conflicts.
 
 \begin{center}
   \begin{tabular}{cccl}
@@ -113,17 +128,23 @@ For a fixed set of \(N\) replicas, if \(W+R>N\), every \textbf{read quorum} over
   \end{tabular}
 \end{center}
 
-If \(W+R\leq N\), the two quorums can be disjoint. For example, \((N,R,W)=(3,1,2)\) favors read-intensive workloads at the expense of consistency.
+If \(W+R\leq N\), the two quorums can be disjoint. For example, \((N,R,W)=(3,1,2)\) favors read-intensive workloads. Waiting for only one response can reduce read latency, but the responding replica may still have an older value.
 
 \subsubsection{Versioning and Conflict Resolution}
+Updates may reach different replicas at different times. We can use physical timestamps to order updates, but synchronizing clocks across servers is difficult.
+
 Dynamo treats each modification as a new version. A \textbf{vector clock} is a set of \((\text{node},\text{counter})\) pairs that records causal relationships between versions of an object. A \texttt{get()} returns version information as part of the context for a subsequent update.
 
-If one version supersedes another, we can discard the older version. Concurrent updates may produce versions neither of which supersedes the other. The store can apply a simple policy such as \emph{last write wins}. An application that understands the data can instead merge the versions, e.g., combine the items in two shopping carts.
+If one version supersedes another, we can discard the older version. Concurrent updates may produce conflicting versions, neither of which supersedes the other.
+\begin{itemize}
+  \item The \textbf{data store} can apply a simple policy such as \emph{last write wins}, keeping the version with the latest timestamp.
+  \item The \textbf{application} can use its knowledge of the data to merge conflicting versions, e.g., combine the items in two versions of the same shopping cart. It can also fall back on \emph{last write wins}.
+\end{itemize}
 
 \subsubsection{Sloppy Quorum and Hinted Handoff}
 Dynamo commonly uses \((N,R,W)=(3,2,2)\). A \textbf{strict quorum} may be unavailable if too many of the designated replicas are unreachable.
 
-\begin{enumerate}[nosep]
+\begin{enumerate}
   \item With a \textbf{sloppy quorum}, Dynamo uses the first \(N\) healthy nodes in the preference list for the key. If node \(A\) is down, another node \(A'\) temporarily stores its replica.
   \item With \textbf{hinted handoff}, \(A'\) records a hint identifying \(A\) as the intended recipient. When \(A\) recovers, \(A'\) forwards the replica to \(A\) and removes its temporary copy.
 \end{enumerate}

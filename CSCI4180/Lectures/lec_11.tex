@@ -37,7 +37,7 @@ Both persistent and ephemeral znodes can be sequential. In particular, \texttt{E
 The server configuration file \texttt{zoo.cfg} specifies the basic time unit (\texttt{tickTime}), the data directory (\texttt{dataDir}), and the port for client connections (\texttt{clientPort}). In the example, the time unit is 2,000~ms and the client port is 2181.
 
 A Java client creates a \texttt{ZooKeeper} object when connecting to the service.
-\begin{itemize}[nosep]
+\begin{itemize}
   \item \texttt{create(path, data, flags)} creates a znode of the specified type and returns its path.
   \item \texttt{delete(path, version)} deletes the znode if its version matches the expected version.
   \item \texttt{exists(path, watch)} checks whether the znode exists.
@@ -108,7 +108,7 @@ Several readers may watch the same writer. When that writer releases the lock, t
 \subsection{Distributed Barrier}
 A \textbf{barrier} prevents any participant from proceeding until a specified number of participants have arrived. For example, with a threshold of three, the first two clients wait for the third.
 
-\begin{enumerate}[nosep]
+\begin{enumerate}
   \item Each arriving client creates an ephemeral sequential child under a persistent znode \texttt{/root}.
   \item The client calls \texttt{getChildren()} with a watch and counts the children.
   \item If the count is below the threshold, the client waits. The watcher's \texttt{process()} method notifies the waiting thread when the child list changes.

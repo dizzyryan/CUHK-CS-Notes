@@ -1,6 +1,6 @@
 \subsection{Indexing}
 A deduplication system maintains two types of metadata.
-\begin{itemize}[nosep]
+\begin{itemize}
   \item The \textbf{fingerprint index} is a key-value store that maps a chunk fingerprint to its storage address and other information. We can implement it using a hash table or a red-black tree.
   \item A \textbf{file recipe} records the fingerprints and references of the chunks of a particular file in order. We follow these references to reconstruct the file.
 \end{itemize}
@@ -27,7 +27,7 @@ Keeping the entire index in RAM gives fast lookups but requires still more space
 
 \subsection{Bloom Filters}
 A \textbf{Bloom filter} is a probabilistic data structure for testing set membership. It consists of a bitmap of \(m\) bits, initially all zero, and \(k\) independent hash functions \(h_1,\ldots,h_k\).
-\begin{itemize}[nosep]
+\begin{itemize}
   \item \textbf{Insert \(x\).} Set the bits at positions \(h_1(x),\ldots,h_k(x)\) to one.
   \item \textbf{Look up \(x\).} If any of these bits is zero, \(x\) is definitely absent. If all are one, \(x\) may be present.
 \end{itemize}
@@ -69,7 +69,7 @@ For \(n=2^{28}\) chunks, the memory requirement depends on the desired false pos
 
 \subsubsection{Two-Level Index}
 We keep a Bloom filter of chunk fingerprints in memory and the full index on disk.
-\begin{itemize}[nosep]
+\begin{itemize}
   \item A negative result saves a disk lookup. We store the new chunk and update both levels.
   \item A positive result requires a disk lookup to obtain the address or establish that the result was a false positive.
 \end{itemize}
@@ -101,7 +101,7 @@ The minimum over the union is equally likely to come from any element of the uni
 \subsubsection{Writing a File}
 The primary index in memory records the representative fingerprint, a whole-file SHA-1 hash, and a pointer to a \textbf{bin} on secondary storage. The bin contains the chunk metadata, including the fingerprints and sizes.
 
-\begin{enumerate}[nosep]
+\begin{enumerate}
   \item Divide the file into chunks, compute the fingerprints, and look up the minimum fingerprint in the primary index.
   \item If the representative is absent, store all the chunks, create a bin, and add an index entry.
   \item If the representative and the whole-file hash both match, reuse the entire file.
@@ -133,7 +133,7 @@ Rearranging the chunks requires substantial I/O. Since backups share chunks, a g
 We group 4~KB or 8~KB chunks into 4~MB or 8~MB \textbf{containers}, the basic units of I/O. Even if we need only one chunk, we read the entire container. For a disk with a seek time of about 10~ms and a transfer rate of 100~MB/s, transferring 4~MB takes about 40~ms. We would like to use as many chunks as possible from each container read.
 
 \textbf{Capping} limits the number of old containers referenced by a segment.
-\begin{enumerate}[nosep]
+\begin{enumerate}
   \item Divide the backup stream into fixed-size segments, e.g., 20~MB each.
   \item For each segment, identify the containers holding its duplicate chunks. Rank them by the number of matching chunks, breaking ties in favor of more recent containers.
   \item Keep references to at most the top \(T\) containers, where \(T\) is the \textbf{capping level}. Write duplicates from the remaining containers as new chunks.

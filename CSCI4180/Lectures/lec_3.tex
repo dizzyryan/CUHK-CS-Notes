@@ -2,7 +2,7 @@
 
 \subsection{Overview}
 A typical MapReduce development workflow follows these steps.
-\begin{enumerate}[nosep]
+\begin{enumerate}
   \item Implement the map and reduce functions.
   \item Write a driver program to configure and run the job locally or on a cluster.
   \item Debug the program on a small dataset, then repeat with a larger dataset.
@@ -12,7 +12,7 @@ A typical MapReduce development workflow follows these steps.
 Hadoop provides the framework for running MapReduce jobs. Compile the Java program before running it with Hadoop. A job can use HDFS for input and output, whether HDFS runs on one node or across several nodes.
 
 Hadoop has three operating modes.
-\begin{itemize}[nosep]
+\begin{itemize}
   \item \textbf{Standalone (local) mode.} The job runs in a single JVM without Hadoop daemons.
   \item \textbf{Pseudo-distributed mode.} The Hadoop daemons run on one machine, simulating a small cluster.
   \item \textbf{Fully distributed mode.} The Hadoop daemons run across a cluster of machines.
@@ -22,7 +22,7 @@ Hadoop has three operating modes.
 A mapper processes one input record at a time. With Hadoop's default text input format, each line is one record. An optional combiner can aggregate values locally after the intermediate output has been sorted by key within each partition.
 
 Five entities take part in a MapReduce job on YARN.
-\begin{itemize}[nosep]
+\begin{itemize}
   \item \textbf{Client.} Submits the job.
   \item \textbf{YARN ResourceManager.} Coordinates the allocation of cluster resources.
   \item \textbf{YARN NodeManagers.} Launch and monitor containers.

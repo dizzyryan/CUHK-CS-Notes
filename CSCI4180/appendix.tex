@@ -17,7 +17,7 @@ One BlockServer may serve many VDs, but a given VD relies on a single BlockServe
 
 \subsection{EBS2: Segmentation and Log-Structured Storage}
 EBS2 introduces two changes.
-\begin{itemize}[nosep]
+\begin{itemize}
   \item \textbf{Segmentation.} EBS2 divides a VD into 128~GiB segment groups, each containing four 32~GiB segments. It distributes consecutive 2~MiB sectors among the four segments in round-robin order. Different BlockServers can serve the same VD in parallel, and each segment can migrate independently.
   \item \textbf{Log-structured storage.} A BlockServer converts random writes into sequential appends to \textbf{Pangu}, an append-only distributed file system. An in-memory LSM-tree maps each logical block address to the file, offset and length of the latest version. A transaction log allows the new BlockServer to rebuild this index after migration.
 \end{itemize}
@@ -29,7 +29,7 @@ This saves storage space at the expense of network traffic. For each byte writte
 \subsection{EBS3: Foreground Compression and Erasure Coding}
 EBS3 applies compression and erasure coding on the write path to avoid sending three full replicas over the network. However, about \(70\%\) of writes are smaller than the 16~KiB needed to fill an EC\((4,2)\) stripe. Waiting for enough writes from a single segment would often exceed the \(100~\mu\mathrm{s}\) latency target.
 
-\begin{enumerate}[nosep]
+\begin{enumerate}
   \item The BlockServer collects writes across segments and VDs until it fills a 16~KiB block or \(8~\mu\mathrm{s}\) elapse.
   \item It compresses the data and persists it in a journal using EC\((4,2)\) before acknowledging the writes.
   \item It later compresses the cached data for each segment and writes it to data files using EC\((8,3)\).
@@ -51,7 +51,7 @@ Reads first check the segment cache and then use the index to locate the data on
 EBS3 reduced both storage space and network traffic while matching EBS2's performance. Both achieved up to one million I/O operations per second (IOPS) per VD.
 
 \subsection{Elasticity}
-\begin{itemize}[nosep]
+\begin{itemize}
   \item \textbf{Latency.} Network hops and disk I/O dominate average latency. Dedicated I/O threads reduce \textbf{tail latency} by isolating requests from background work on the BlockServer.
   \item \textbf{Throughput and IOPS.} The client can limit throughput even when several BlockServers serve a VD in parallel. \textbf{AutoPL} guarantees a base level of performance and handles bursts on a best-effort basis by reallocating resources from background tasks such as GC.
   \item \textbf{Capacity.} EBS resizes a VD by adding or removing segment groups. Pangu hard links allow many VDs to share one downloaded snapshot when cloning.
@@ -62,14 +62,14 @@ The \textbf{blast radius} of a failure is the number of VDs it makes unavailable
 
 Segmentation improves parallelism, but a single BlockServer now handles segments from many VDs. In one incident, a faulty segment crashed its BlockServer. Each time the segment migrated, client retries triggered the same bug on the next server, eventually affecting thousands of VDs.
 
-\begin{itemize}[nosep]
+\begin{itemize}
   \item \textbf{Federated BlockManager.} EBS hashes VDs into partitions, each with its own metadata table in Pangu. A central manager assigns partitions to BlockManagers. If one fails, another can reload the affected partitions without disrupting the entire cluster.
   \item \textbf{Logical failure domain.} Each segment has a bucket of three tokens. Each migration consumes one token, and the bucket is replenished every 30 minutes. Once the bucket is empty, the segment can migrate only among three designated BlockServers shared by all suspect segments. The restriction is lifted after the segment serves I/O successfully for several minutes.
 \end{itemize}
 
 \subsection{Hardware Offloading}
 Alibaba initially used field-programmable gate arrays (FPGAs) on both sides. Their cost and failure rate prompted different choices for the two components.
-\begin{itemize}[nosep]
+\begin{itemize}
   \item \textbf{BlockClient.} An application-specific integrated circuit (ASIC) handles stable operations such as data movement and encryption, freeing host CPU cores for users. The large number of compute servers justifies the development cost.
   \item \textbf{BlockServer.} ARM CPUs with compression units achieve performance close to that of FPGAs and allow Alibaba to change compression algorithms as workloads evolve.
 \end{itemize}
@@ -79,7 +79,7 @@ Alibaba initially used field-programmable gate arrays (FPGAs) on both sides. The
 With \textbf{local storage}, SSDs attach directly to the compute server. This eliminates network hops, but context switches between the VM, hypervisor and host kernel are costly relative to NVMe access times.
 
 \subsection{Evolution of the Local Storage Stack}
-\begin{enumerate}[nosep]
+\begin{enumerate}
   \item \textbf{ESPRESSO.} Dedicated host CPU cores use the Storage Performance Development Kit (SPDK) to poll for guest requests and SSD completions in user space. Polling reduces context switches, but notifying the guest still incurs overhead. The cores remain reserved even when idle.
   \item \textbf{DOPPIO.} An ASIC-based data processing unit (DPU) exposes virtual NVMe devices directly to VMs through SR-IOV. The DPU handles requests and signals completion with hardware interrupts, freeing the host cores. However, its PCIe link limits throughput as SSDs get faster, and its fixed logic makes new features difficult to add.
   \item \textbf{RISTRETTO.} An ASIC handles NVMe commands, interrupts and direct data transfers between the SSD and guest memory. An ARM system on a chip (SoC) implements features such as logical volume management and caching in software, so they can evolve independently of the ASIC.
@@ -98,7 +98,7 @@ Capacity is limited by the SSDs on the host. Even if another server has spare st
 
 The \textbf{LATTE} prototype uses a local RISTRETTO cache to absorb bursts and serve frequently accessed data. A standard EBS backend provides elastic capacity. A logical-to-physical mapping table tracks the latest version of each block.
 
-\begin{itemize}[nosep]
+\begin{itemize}
   \item \textbf{Writes.} A linear support vector machine uses recent I/O latencies, request sizes and queue depths to route each write to the cache or directly to EBS. LATTE periodically batches cached writes and flushes them to EBS.
   \item \textbf{Reads.} LATTE serves cache hits locally. On the first miss, it fetches the block from EBS and queues only its metadata. S3-FIFO admits the block to the cache on a second access, so blocks read only once do not displace frequently used blocks.
   \item \textbf{Failure handling.} If the local SSD fails, new writes go directly to EBS. Data that has yet to be flushed may be lost.

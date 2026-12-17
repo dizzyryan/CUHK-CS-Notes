@@ -4,13 +4,13 @@
 \textbf{Big data} refers to datasets that conventional tools cannot capture, store, or process within an acceptable time. There is no fixed size threshold. A dataset of several terabytes may be manageable for an overnight batch job but too large for an interactive query using the same hardware.
 
 Two problems arise when work spans hundreds or thousands of machines.
-\begin{itemize}[nosep]
+\begin{itemize}
   \item \textbf{Failures during computation.} As the number of disks increases, so does the chance that at least one fails during a long job. The system must protect the inputs and recover lost work.
   \item \textbf{Data dependencies.} Workers can count words in separate documents independently, but the final count for each word depends on every document that contains it. The system must bring those partial counts together without losing or duplicating contributions.
 \end{itemize}
 
 \textbf{Hadoop} runs on clusters of physical or virtual machines. A machine can both store data and execute tasks. Three components work together.
-\begin{itemize}[nosep]
+\begin{itemize}
   \item The \textbf{Hadoop Distributed File System (HDFS)} stores files across machines and replicates blocks so that data remains available after a failure.
   \item \textbf{MapReduce} processes records in parallel and combines intermediate results.
   \item \textbf{YARN} allocates cluster resources to applications, including MapReduce jobs.
@@ -25,7 +25,7 @@ A client submits a \textbf{job} by specifying the input, program, and configurat
       &\longrightarrow \operatorname{list}(k_3,v_3)
   \end{aligned}
 \]
-\begin{enumerate}[nosep]
+\begin{enumerate}
   \item \textbf{Map.} For each input record, emit zero or more intermediate pairs. Choose \(k_2\) so that records that need to be processed together share a key.
   \item \textbf{Shuffle and sort.} Hadoop routes each pair to its assigned reducer, sorts the intermediate keys within each partition, and groups the values for each key.
   \item \textbf{Reduce.} For each key, iterate over its values and emit zero or more output pairs.
@@ -278,7 +278,7 @@ A packet acknowledgment does not guarantee that the bytes have reached persisten
 \section{Yet Another Resource Negotiator (YARN)}
 \subsection{Why Hadoop Separated Resource Management}
 In Hadoop~1, MapReduce used a master--worker architecture. A single \textbf{JobTracker} had two responsibilities.
-\begin{itemize}[nosep]
+\begin{itemize}
   \item \textbf{Cluster resource management.} It tracked which worker nodes were available, how many task slots they had, and which slots were occupied.
   \item \textbf{Job management.} It divided each job into tasks, scheduled them on workers, monitored progress, and rescheduled failed tasks.
 \end{itemize}

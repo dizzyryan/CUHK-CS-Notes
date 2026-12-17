@@ -21,7 +21,7 @@ A scalable algorithm should avoid inherent bottlenecks as the dataset grows. Wit
 
 \subsubsection{Tools for Synchronization}
 The framework handles the shuffle and sort and decides where and when tasks run. We have little direct control over which records a particular mapper processes, but we can coordinate how tasks handle related records.
-\begin{itemize}[nosep]
+\begin{itemize}
   \item Use complex keys and values to bring related data together and pass partial results between tasks.
   \item Specify the sort order of intermediate keys to control the order in which each reducer processes them.
   \item Choose a partitioner to control which keys reach each reducer.
@@ -467,7 +467,7 @@ can be represented by a single stripe
 \end{algorithm}
 
 \subsubsection{Pairs vs. Stripes}
-\begin{itemize}[nosep]
+\begin{itemize}
   \item \textbf{Pairs} are easy to understand and implement, but they generate many small records. In the example, all five keys repeat \(a\), increasing the amount of data to process and transfer.
   \item \textbf{Stripes} store \(a\) once for the same five counts. They can reduce the number of records and make better use of combiners, but the associative arrays can take up considerable memory.
 \end{itemize}
@@ -490,7 +490,7 @@ With \textbf{pairs}, the reducer processes a separate key for each neighbor. If 
 
 \subsection{Order Inversion}
 \textbf{Order inversion} lets the reducer process the marginal count before the joint counts, avoiding the need to buffer all the pairs.
-\begin{enumerate}[nosep]
+\begin{enumerate}
   \item \textbf{Emit partial counts.} The mapper emits a count for each pair \((a,b)\) and adds that count to the local total for \(a\). After processing all its pairs, the mapper emits each local total under the corresponding key \((a,*)\).
   \item \textbf{Partition by the left word.} A custom partitioner sends \((a,*)\) and all pairs \((a,b)\) to the same reducer.
   \item \textbf{Sort the marginal key first.} The framework sorts \((a,*)\) before all other keys with left word \(a\), regardless of the order in which the mapper emitted them.
@@ -505,7 +505,7 @@ Suppose a sensor with identifier \(\mathrm{id}\) records temperature \(v\) at ti
 With \textbf{value-to-key conversion}, the mapper emits \((\mathrm{id},t) \to v\). A custom partitioner uses only \(\mathrm{id}\) so that readings from the same sensor reach the same reducer. The framework sorts the keys by sensor ID and then by time. The reducer can then compute each hourly average as it processes successive keys, keeping only the state for the current hour.
 
 \subsection{Issues and Trade-offs}
-\begin{itemize}[nosep]
+\begin{itemize}
   \item \textbf{Number of key-value pairs.} More pairs increase the cost of creating objects, sorting keys, and shuffling data across the network.
   \item \textbf{Size of each pair.} Larger keys and values can take longer to serialize and deserialize.
   \item \textbf{Local aggregation.} The benefit depends on how much data can be combined locally. Choosing between a framework combiner and in-mapper combining involves a trade-off among memory use, disk I/O, and network traffic.

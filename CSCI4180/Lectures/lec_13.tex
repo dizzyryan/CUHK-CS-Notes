@@ -7,7 +7,7 @@ A \textbf{container} provides lightweight resource isolation compared with a vir
 
 \subsection{Docker}
 Docker uses a client-server architecture.
-\begin{itemize}[nosep]
+\begin{itemize}
   \item The \textbf{Docker client} sends requests to the daemon. The two often run on the same host.
   \item The \textbf{Docker daemon} builds images, starts and stops containers, and pushes images to or pulls images from a registry.
   \item A \textbf{Docker registry} is a repository of container images.
@@ -25,7 +25,7 @@ A \textbf{Pod} is the smallest unit that Kubernetes deploys. It groups tightly c
 
 \subsubsection{Cluster Architecture}
 The \textbf{control plane} makes cluster-wide decisions and responds to changes in cluster state.
-\begin{itemize}[nosep]
+\begin{itemize}
   \item The \textbf{API server} is the entry point for requests to the cluster.
   \item \textbf{etcd} is a consistent distributed key-value store that holds Kubernetes API objects, including configuration information and the desired and observed states of the system.
   \item The \textbf{controller manager} runs controllers that watch for changes and take action when the observed state differs from the desired state.
@@ -56,7 +56,7 @@ We want high throughput and low latency over a wide range of object sizes, with 
 \subsection{Pocket}
 \textbf{Pocket} is an elastic distributed store for sharing ephemeral data among serverless tasks. It allocates resources according to each job's requirements and adjusts the provisioned capacity as usage changes.
 
-\begin{enumerate}[nosep]
+\begin{enumerate}
   \item A job registers with the \textbf{controller}, which allocates storage, CPU, and network resources for the job.
   \item The \textbf{metadata servers} direct requests to the appropriate storage servers. The functions transfer the data directly to or from those servers.
   \item The \textbf{storage servers} use different media, including hard disks, flash, and DRAM. The job deregisters when it finishes so that its resources can be released.
@@ -85,7 +85,7 @@ Sharing a GPU cluster among many models improves utilization. For applications w
 \subsubsection{Token Generation}
 The input prompt is a sequence of tokens. A large language model (LLM) generates the output \textbf{autoregressively}, one token at a time, until it produces an end-of-sequence token. Each iteration reuses intermediate results in the \textbf{key-value (KV) cache} to avoid recomputing them for the preceding tokens.
 
-\begin{itemize}[nosep]
+\begin{itemize}
   \item \textbf{First-token latency} is the time from submitting the request to receiving the first token. It includes any model startup delay.
   \item \textbf{Per-token latency} is the average time to generate an output token, typically less than 100~ms in the examples.
 \end{itemize}
@@ -116,7 +116,7 @@ GPU servers already have substantial storage capacity and bandwidth. For example
 
 \subsubsection{Checkpoint Layout}
 During training, checkpoints are written frequently and loaded infrequently. For inference, a model may be uploaded once and loaded repeatedly. ServerlessLLM organizes the checkpoint for fast loading.
-\begin{itemize}[nosep]
+\begin{itemize}
   \item \textbf{Model execution files} describe the architecture, tensor shapes, and parallel execution plan.
   \item \textbf{Parameter files} group the tensors for each GPU into a partition of contiguous binary data. We can read the data sequentially in chunks without deserializing individual tensors.
   \item A \textbf{tensor index} maps each tensor name to its GPU ID, word-aligned offset, and size.
@@ -165,7 +165,7 @@ The KV cache can occupy several GB or even tens of GB, whereas the input and out
 \end{enumerate}
 
 \subsubsection{Completion and Failures}
-\begin{itemize}[nosep]
+\begin{itemize}
   \item If the inference finishes during migration, the source returns the result normally and the scheduler stops the resume operation at the destination.
   \item If the destination fails during loading or resumption, the source continues the inference.
   \item If the source fails before migration starts, the scheduler aborts the migration and unloads the destination model. If the source fails during migration, the destination also clears the partially reconstructed KV cache.

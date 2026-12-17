@@ -19,7 +19,7 @@ We can partition tables so that many transactions run on a single machine. Trans
 
 In \textbf{two-phase commit (2PC)}, participants may vote differently, but they must all commit or all abort. Here, the client that starts the transaction acts as the \textbf{coordinator}, and the processes that carry it out are the \textbf{participants}.
 
-\begin{itemize}[nosep]
+\begin{itemize}
   \item \textbf{Phase 1a.} The coordinator sends a \texttt{VOTE-REQUEST} (also called a pre-write) to all participants.
   \item \textbf{Phase 1b.} Each participant either sends \texttt{VOTE-COMMIT} or sends \texttt{VOTE-ABORT} and aborts locally.
   \item \textbf{Phase 2a.} The coordinator sends \texttt{GLOBAL-COMMIT} to all participants if every vote is \texttt{VOTE-COMMIT}. Otherwise, it sends \texttt{GLOBAL-ABORT}.
@@ -34,7 +34,7 @@ Writing the log to disk adds latency. The protocol is also \textbf{blocking}. If
 Many \textbf{NoSQL} (Not Only SQL) systems distribute and replicate data across servers to scale simple operations horizontally. They typically offer a simple interface, support flexible schemas, and make efficient use of distributed indexes and RAM. Some provide weaker guarantees for concurrent transactions than traditional RDBMSs.
 
 We can classify NoSQL databases by their data models.
-\begin{itemize}[nosep]
+\begin{itemize}
   \item \textbf{Key-value databases.} Voldemort follows the design of Amazon's Dynamo.
   \item \textbf{Wide-column databases.} HBase and Apache Cassandra use a column-family model inspired by Google's BigTable.
   \item \textbf{Document databases.} Apache CouchDB and MongoDB represent objects as JSON or JSON-like documents.
@@ -45,7 +45,7 @@ We can classify NoSQL databases by their data models.
 A \textbf{key-value store} associates each key with a value. Keys are typically integers, strings, or sequences of raw bytes. Values can be simple, such as integers and strings, or more complex, such as JSON documents and HTML fragments.
 
 A key-value store supports two basic operations.
-\begin{itemize}[nosep]
+\begin{itemize}
   \item \texttt{Get} retrieves the value associated with a key.
   \item \texttt{Put} sets the value associated with a key.
 \end{itemize}
@@ -94,7 +94,7 @@ BigTable uses Chubby to discover tablet servers and locate the root tablet durin
 \subsubsection{SSTables}
 An \textbf{SSTable} is a persistent, ordered map from keys to values. BigTable stores it in GFS as a file that is \textbf{immutable} once written. The file consists of a sequence of data blocks and a block index. The entire file can be mapped into memory.
 
-\begin{itemize}[nosep]
+\begin{itemize}
   \item \textbf{Key lookup.} We use binary search on the block index to find the block that may contain the key, then search that block for the corresponding value.
   \item \textbf{Range query.} Since the entries are sorted by key, we can scan consecutive entries to retrieve all key-value pairs in a given range.
 \end{itemize}
@@ -115,7 +115,7 @@ BigTable uses a single-master architecture similar to that of MapReduce. Each ta
 \subsubsection{Tablet Location}
 GFS and HDFS provide access to files. To look up a record by key, BigTable first needs to locate the tablet containing the corresponding row. It uses a three-level hierarchy similar to a \(\mathrm{B}^{+}\)-tree.
 
-\begin{enumerate}[nosep]
+\begin{enumerate}
   \item A file in Chubby gives the location of the \textbf{root tablet}, which stores the locations of the other metadata tablets.
   \item Each \textbf{metadata tablet} at the second level stores the locations of the user tablets for a range of row keys.
   \item We look up the record in the \textbf{user tablet} whose range contains the row key.
@@ -154,7 +154,7 @@ Throughput generally increases as we add tablet servers, but scaling can be \tex
 \subsubsection{Summary}
 BigTable can serve as both a data source and a data sink for MapReduce. Other applications include Google's web crawl, Google Earth, and Google Analytics.
 
-\begin{itemize}[nosep]
+\begin{itemize}
   \item \textbf{Fault tolerance is difficult.} Failures can arise from clock skew, unresponsive machines, and bugs in Chubby.
   \item \textbf{Keep the design simple.} We should understand how a feature will be used before adding it. For many of these applications, single-row transactions appear to be sufficient.
 \end{itemize}
@@ -169,13 +169,13 @@ An HBase cluster has a master and multiple \textbf{RegionServers}. HBase uses \t
 
 Earlier versions of HBase used a hierarchy similar to a \(\mathrm{B}^{+}\)-tree to locate regions. The \texttt{-ROOT-} table stored the locations of the \texttt{.META.} regions, which in turn stored the locations of user table regions.
 
-\begin{itemize}[nosep]
+\begin{itemize}
   \item \textbf{Writes.} The RegionServer first appends the update to the \textbf{commit log}, then buffers it in the \textbf{MemStore} for the relevant column family.
   \item \textbf{Reads.} The RegionServer first checks the MemStore for recent updates and consults HFiles as needed.
 \end{itemize}
 
 \subsubsection{Operating Modes}
-\begin{itemize}[nosep]
+\begin{itemize}
   \item \textbf{Standalone mode} is the default. HBase uses the local file system and runs all its daemons and a local ZooKeeper instance in the same JVM.
   \item \textbf{Distributed mode} uses HDFS and can be either pseudo-distributed or fully distributed.
 \end{itemize}

@@ -2,7 +2,7 @@
 We now consider two applications of MapReduce design patterns, starting with web search. The goal is to retrieve web pages, PDFs, and other documents relevant to a query while keeping query latency low as the collection grows.
 
 Web search involves three stages.
-\begin{enumerate}[nosep]
+\begin{enumerate}
   \item \textbf{Crawling.} Gather content from the web.
   \item \textbf{Indexing.} Build a search index over the collected documents.
   \item \textbf{Retrieval.} Find and rank documents for a given query.
@@ -10,7 +10,7 @@ Web search involves three stages.
 
 \subsection{Web Crawling}
 Large-scale web crawlers typically run as distributed systems. They must be able to
-\begin{itemize}[nosep]
+\begin{itemize}
   \item fetch pages without overloading web servers,
   \item prioritize which pages to fetch,
   \item revisit frequently updated pages more often,
@@ -22,7 +22,7 @@ Large-scale web crawlers typically run as distributed systems. They must be able
 Most full-text search engines use an \textbf{inverted index} to find documents containing a given term. Each term maps to a \textbf{posting list}, which we can visualize as a linked list with one posting per document containing that term.
 
 A \textbf{posting} consists of a document ID and a payload.
-\begin{itemize}[nosep]
+\begin{itemize}
   \item We assume that each \textbf{document ID} is a unique integer from \(1\) to \(N\), where \(N\) is the number of documents in the collection.
   \item The \textbf{payload} can be empty for simple Boolean retrieval. It can also store the \textbf{term frequency} (tf), the number of times the term occurs in the document, or the positions at which it occurs.
 \end{itemize}
@@ -37,7 +37,7 @@ Given a query, the retrieval engine fetches the posting lists for the query term
 A straightforward approach processes one document at a time, extracts useful terms, and updates their posting lists. Preprocessing may include removing stopwords and stripping affixes. Building the index this way on a single machine scales poorly for large collections.
 
 The baseline MapReduce implementation assumes that the documents are already preprocessed.
-\begin{enumerate}[nosep]
+\begin{enumerate}
   \item \textbf{Map.} The mapper receives the document ID \(n\) as the key and the document \(d\) as the value. It counts occurrences of each term \(t\) in \(d\) and emits one posting per distinct term, using \(t\) as the key.
   \item \textbf{Shuffle and sort.} MapReduce groups the postings from all mappers by term, regardless of the contents of the payload.
   \item \textbf{Reduce.} The reducer collects the postings for each term, sorts them by document ID, and writes the posting list to disk.
@@ -171,7 +171,7 @@ For \textbf{distributed retrieval}, we can partition the index across servers in
 For graph definitions and examples of real-world graph problems, see the \href{https://cuhk-archive.ryansloom.com/files/CSCI2100.pdf#page=45}{CSCI2100 notes}. Here we focus on finding shortest paths.
 
 Graph algorithms typically involve two operations.
-\begin{enumerate}[nosep]
+\begin{enumerate}
   \item \textbf{Local computation.} Compute a result at each node using its attributes, the attributes of its edges, and the local link structure.
   \item \textbf{Propagation.} Pass partial results along edges to traverse the graph.
 \end{enumerate}
@@ -388,7 +388,7 @@ BFS expands the search frontier one hop at a time. When it first discovers a nod
 \subsubsection{Parallel BFS in MapReduce}
 Each iteration is a MapReduce job. The key is the node ID \(n\), and the value is a node record \(N=\langle d,A\rangle\) containing the current distance \(d\) from the source and the outgoing adjacency list \(A\). Initially, only the source has a finite distance.
 
-\begin{enumerate}[nosep]
+\begin{enumerate}
   \item \textbf{Map.} Emit \((n,N)\) to preserve the graph structure and the current distance. For each neighbor \(m\) in \(A\), emit \((m,d+1)\).
   \item \textbf{Shuffle and sort.} Group each node record and the candidate distances from its incoming edges by destination node ID.
   \item \textbf{Reduce.} Recover the node record and take the minimum of its current distance and all candidate distances. Emit the updated record for the next iteration.
@@ -636,7 +636,7 @@ With unequal weights, a node's first finite distance may improve later because a
 In the worst case, a shortest path uses \(|V|-1\) edges, so the algorithm may need \(|V|-1\) iterations to find all shortest distances. A further iteration may be needed to confirm convergence. We can also stop after a fixed number of iterations. If we stop too early, some distances may still be overestimates or infinite.
 
 \subsection{Key Points of Graph Algorithms in MapReduce}
-\begin{itemize}[nosep]
+\begin{itemize}
   \item Represent the graph with adjacency lists and pass the node records between iterations.
   \item Perform local computations in the mapper and send partial results along outgoing edges, using the destination node ID as the key.
   \item Aggregate the contributions from incoming edges in the reducer.
@@ -692,7 +692,7 @@ Suppose pages \(t_1,\dots,t_n\) link to page \(x\). Let \(C(t)\) be the out-degr
   \operatorname{PR}(x) = \frac{\alpha}{N}
   + (1-\alpha)\sum_{i=1}^{n}\frac{\operatorname{PR}(t_i)}{C(t_i)}.
 \]
-\begin{itemize}[nosep]
+\begin{itemize}
   \item \textbf{Random jump.} With probability \(\alpha\), the surfer goes directly to a page, as when entering a URL. Each page has probability \(1/N\) of being chosen, so the contribution to \(x\) is \(\alpha/N\).
   \item \textbf{Following a link.} With probability \(1-\alpha\), the surfer follows a link. Each page \(t_i\) divides its contribution equally among its \(C(t_i)\) outgoing links.
 \end{itemize}
@@ -703,7 +703,7 @@ PageRank can also be manipulated. A \textbf{spider trap} can lead a crawler thro
 First, assume there are no random jumps (\(\alpha=0\)) and no \textbf{dangling nodes}, i.e., pages with no outgoing links.
 
 We compute PageRank iteratively using local operations.
-\begin{enumerate}[nosep]
+\begin{enumerate}
   \item Assign initial PageRank values, for example by giving every page an equal share.
   \item At iteration \(i\), each page divides its current PageRank \(\operatorname{PR}_i\) equally among its outgoing links.
   \item Each destination page sums the contributions from its incoming links to obtain \(\operatorname{PR}_{i+1}\).
@@ -816,7 +816,7 @@ The following example shows two iterations starting from equal PageRank values. 
 
 \subsubsection{PageRank in MapReduce}
 For large graphs, we can distribute the computation using the same pattern as in the shortest-path algorithm. Each job performs one iteration, and the node record stores the current PageRank and the adjacency list.
-\begin{enumerate}[nosep]
+\begin{enumerate}
   \item \textbf{Map.} Emit the node record to preserve the graph structure. For each outgoing link, emit the corresponding share of PageRank with the destination node ID as the key.
   \item \textbf{Shuffle and sort.} Group the node record and all incoming contributions by destination node ID.
   \item \textbf{Reduce.} Recover the node record and set its PageRank to the sum of incoming contributions.
@@ -885,7 +885,7 @@ A second pass redistributes \(m\) uniformly across the \(\lvert G\rvert\) pages 
 We use the updated values as input to the next iteration.
 
 \subsubsection{Stopping Criteria}
-\begin{itemize}[nosep]
+\begin{itemize}
   \item \textbf{Stable values.} Stop when the change in each PageRank value falls below a chosen tolerance, allowing for rounding errors.
   \item \textbf{Stable rankings.} If only the order of the pages matters, stop when it is unchanged between iterations.
   \item \textbf{Fixed number of iterations.} Stop after a preset number of iterations, even if the values have yet to converge.
@@ -894,7 +894,7 @@ As web pages and links change over time, PageRank needs to be recomputed periodi
 
 \section{From MapReduce to Spark}
 MapReduce simplifies large-scale data analysis on clusters where machines may fail. Some workloads repeatedly use the same data.
-\begin{itemize}[nosep]
+\begin{itemize}
   \item \textbf{Iterative and multi-stage applications} include machine learning and graph processing.
   \item \textbf{Interactive ad hoc queries} often operate on the same subset of data.
 \end{itemize}
@@ -912,7 +912,7 @@ An RDD's \textbf{lineage} records its input dependencies and the transformations
 
 \subsection{Spark}
 Spark aims to support several programming models in one framework while retaining MapReduce's fine-grained fault tolerance.
-\begin{itemize}[nosep]
+\begin{itemize}
   \item \textbf{Dataflow models} include MapReduce, Dryad, and SQL.
   \item \textbf{Models for iterative applications} include BSP (Pregel), iterative MapReduce (HaLoop), and bulk incremental processing.
 \end{itemize}
@@ -922,7 +922,7 @@ Spark is written primarily in Scala for conciseness and efficiency. It supports 
 
 \subsubsection{Spark Programming Interface}
 A developer writes a driver program that connects to a cluster of workers. There are two types of RDD operations.
-\begin{itemize}[nosep]
+\begin{itemize}
   \item \textbf{Transformations} return a new RDD. Examples include \texttt{map}, \texttt{filter}, and \texttt{join}.
   \item \textbf{Actions} return results to the driver or write data to storage. Examples include \texttt{reduce}, \texttt{count}, \texttt{collect}, and saving data to a file.
 \end{itemize}

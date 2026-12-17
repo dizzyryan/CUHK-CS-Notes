@@ -23,7 +23,7 @@ If 12 equal-sized chunks contain only seven distinct chunks, we save \(5/12\appr
 A ratio of \(10:1\) means that we save \(90\%\) of the space. Backup workloads can achieve ratios as high as \(50:1\).
 
 We can apply three techniques in sequence.
-\begin{enumerate}[nosep]
+\begin{enumerate}
   \item \textbf{Deduplication.} Eliminate identical chunks.
   \item \textbf{Delta compression.} If a new chunk \(A'\) is similar to a stored chunk \(A\), store the differences needed to reconstruct \(A'\) from \(A\).
   \item \textbf{Compression.} Remove byte-level redundancy within each remaining chunk.
@@ -94,7 +94,7 @@ Let \(h=d^{m-1}\bmod q\). The \textbf{rolling fingerprint} is
 \]
 We can precompute \(t_s h\bmod q\) for every possible input symbol. With fixed-size arithmetic, computing \(p_0\) takes \(O(m)\) time and each subsequent fingerprint takes \(O(1)\) time. Hence, computing all the fingerprints takes \(O(n)\) time. Verifying matches incurs additional work.
 
-\begin{itemize}[nosep]
+\begin{itemize}
   \item \textbf{Multiplier \(d\).} Choose a base larger than the largest input symbol to avoid unnecessary collisions. For byte strings, we can use \(d=257\).
   \item \textbf{Modulus \(q\).} A larger range generally reduces collisions, but arithmetic must remain efficient. If \(q\) is a power of two, we can take the bitwise AND with \(q-1\) to obtain the residue.
 \end{itemize}
