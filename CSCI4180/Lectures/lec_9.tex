@@ -1,0 +1,185 @@
+\subsection{Indexing}
+A deduplication system maintains two types of metadata.
+\begin{itemize}[nosep]
+  \item The \textbf{fingerprint index} is a key-value store that maps a chunk fingerprint to its storage address and other information. We can implement it using a hash table or a red-black tree.
+  \item A \textbf{file recipe} records the fingerprints and references of the chunks of a particular file in order. We follow these references to reconstruct the file.
+\end{itemize}
+
+For each incoming chunk, we look up its fingerprint. On a miss, we write the chunk to disk and insert the mapping into the index. On a hit, we reuse the stored address. In either case, we add the corresponding reference to the file recipe.
+
+With \textbf{reference counting}, the first occurrence of a chunk sets its count to one. Each additional reference increments the count, and removing a reference decrements it. We can delete the index entry and reclaim the physical chunk when the count reaches zero.
+
+\subsubsection{Inline and Offline Deduplication}
+\begin{itemize}
+  \item \textbf{Inline deduplication} checks for duplicates on the write path. We avoid writing duplicate chunks, but the index lookup affects write performance.
+  \item \textbf{Offline deduplication} first writes all chunks to secondary storage and removes duplicates during idle periods. This avoids delaying incoming writes for duplicate detection but requires extra space, additional I/O, and sufficiently long idle periods.
+\end{itemize}
+
+Backup applications are write-intensive and rarely read the stored data. For inline deduplication, we need to perform a lookup for every chunk at the rate at which backup data arrives.
+
+\subsubsection{Index Size}
+Suppose we have 1~TB of distinct data, 4~KB chunks, and 16-byte MD5 fingerprints. The number of chunks and the space required for the fingerprints alone are
+\[
+  n=\frac{2^{40}}{2^{12}}=2^{28},
+  \qquad 2^{28}\times 16\text{ bytes}=4\text{ GB}.
+\]
+Keeping the entire index in RAM gives fast lookups but requires still more space for addresses and other metadata. Keeping it on disk saves RAM, but the disk head may have to move between the index and the data area for every new chunk.
+
+\subsection{Bloom Filters}
+A \textbf{Bloom filter} is a probabilistic data structure for testing set membership. It consists of a bitmap of \(m\) bits, initially all zero, and \(k\) independent hash functions \(h_1,\ldots,h_k\).
+\begin{itemize}[nosep]
+  \item \textbf{Insert \(x\).} Set the bits at positions \(h_1(x),\ldots,h_k(x)\) to one.
+  \item \textbf{Look up \(x\).} If any of these bits is zero, \(x\) is definitely absent. If all are one, \(x\) may be present.
+\end{itemize}
+
+For example, inserting \(1234\) and \(56789\) may together set all the bits checked by a lookup of \(77777\). This is a \textbf{false positive}. The basic Bloom filter does not support deletion since clearing a bit shared with another key could cause a false negative.
+
+\subsubsection{Probability of a False Positive}
+Assume that each hash independently selects a uniformly random bit. A particular bit remains zero after one hash with probability \(1-1/m\). Inserting \(n\) keys gives \(kn\) hash values. Hence,
+\[
+  \Pr[\text{a given bit is zero}]
+    =\left(1-\frac{1}{m}\right)^{kn}
+    \approx e^{-kn/m}.
+\]
+For a key that has never been inserted, a false positive occurs if all \(k\) positions are set. Treating the bit values as independent gives
+\[
+  f\approx \left(1-e^{-kn/m}\right)^k.
+\]
+For fixed \(m\) and \(n\), using more hash functions checks more positions but also sets more bits on each insertion. The optimum is
+\[
+  k=\frac{m}{n}\ln 2.
+\]
+At this value, \(e^{-kn/m}=1/2\), i.e., about half the bits are set. Substituting into the expression for \(f\) gives
+\[
+  \ln f\approx k\ln(1/2)=-\frac{m}{n}(\ln 2)^2
+  \quad\Longrightarrow\quad
+  m\approx -\frac{n\ln f}{(\ln 2)^2}\text{ bits}.
+\]
+
+For \(n=2^{28}\) chunks, the memory requirement depends on the desired false positive probability and is independent of the fingerprint size.
+\begin{center}
+  \begin{tabular}{lrrrrr}
+    \toprule
+    \(f\) & \(10^{-2}\) & \(10^{-3}\) & \(10^{-4}\) & \(10^{-5}\) & \(10^{-6}\) \\
+    \midrule
+    Memory (MB) & 306.7 & 460.1 & 613.4 & 766.8 & 920.2 \\
+    \bottomrule
+  \end{tabular}
+\end{center}
+
+\subsubsection{Two-Level Index}
+We keep a Bloom filter of chunk fingerprints in memory and the full index on disk.
+\begin{itemize}[nosep]
+  \item A negative result saves a disk lookup. We store the new chunk and update both levels.
+  \item A positive result requires a disk lookup to obtain the address or establish that the result was a false positive.
+\end{itemize}
+A false positive costs an extra lookup. We never discard a chunk solely on the basis of a positive result.
+
+\subsection{Sparse Indexing}
+Backup streams often exhibit \textbf{chunk locality}. If chunks \(B,C,D\) occurred near \(A\) in one backup, we are likely to see some of them near \(A\) again in another backup.
+
+\begin{enumerate}
+  \item Divide the stream into chunks and group consecutive chunks into \textbf{segments} of about 10~MB each. A segment's \textbf{manifest} records all its chunk fingerprints and other metadata.
+  \item Sample some fingerprints as \textbf{hooks}. For example, selecting fingerprints whose first \(b\) bits are zero gives a sampling rate of \(1/2^b\) for uniformly distributed hashes. The in-memory \textbf{sparse index} maps hooks to segments.
+  \item Look up the hooks of an incoming segment. The stored segments with the most hooks in common are called \textbf{champions}.
+  \item Load the champions' manifests into memory and compare the incoming chunk fingerprints against them.
+\end{enumerate}
+
+One successful segment lookup can supply the fingerprints for a long run of duplicate chunks. We save memory and disk lookups but may miss duplicates outside the selected segments.
+
+\subsection{Extreme Binning}
+\textbf{Extreme binning} exploits \textbf{file similarity}. A file in the next backup may still contain most of the chunks of its previous version. We use the minimum chunk fingerprint as the \textbf{representative fingerprint} of the file.
+
+\subsubsection{Broder's Theorem}
+Let \(S_1\) and \(S_2\) be two nonempty sets of chunks. Choose \(H\) uniformly at random from a min-wise independent family of permutations and let \(H(S)\) denote the set of hash values of the elements of \(S\). Then
+\[
+  \Pr\bigl[\min H(S_1)=\min H(S_2)\bigr]
+    = \frac{|S_1\cap S_2|}{|S_1\cup S_2|}.
+\]
+The minimum over the union is equally likely to come from any element of the union. The two minima agree exactly when that element belongs to the intersection. Hence, the probability of choosing the same representative is the \textbf{Jaccard similarity coefficient}.
+
+\subsubsection{Writing a File}
+The primary index in memory records the representative fingerprint, a whole-file SHA-1 hash, and a pointer to a \textbf{bin} on secondary storage. The bin contains the chunk metadata, including the fingerprints and sizes.
+
+\begin{enumerate}[nosep]
+  \item Divide the file into chunks, compute the fingerprints, and look up the minimum fingerprint in the primary index.
+  \item If the representative is absent, store all the chunks, create a bin, and add an index entry.
+  \item If the representative and the whole-file hash both match, reuse the entire file.
+  \item If only the representative matches, load the bin and store just the chunks missing from it. Update the bin but retain the whole-file hash of the original file.
+\end{enumerate}
+
+Two similar files may have different minimum fingerprints. In this case, chunks common to both files can be stored twice. Sparse indexing looks for similar \emph{segments} using several hooks, whereas extreme binning selects a bin for a whole \emph{file} using one representative.
+
+\subsection{Read Performance}
+\subsubsection{Fragmentation}
+Inline deduplication appends new chunks at the current write position and reuses old chunks wherever they reside. Consider three successive backups.
+\begin{center}
+  \begin{tabular}{cll}
+    \toprule
+    Day & File recipe & Chunks appended \\
+    \midrule
+    1 & \(A,B,C,D,E,F,G,H\) & \(A,B,C,D,E,F,G,H\) \\
+    2 & \(A,B,C,D',E,F',G,H\) & \(D',F'\) \\
+    3 & \(A,B',C,D',E',F'',G,H'\) & \(B',E',F'',H'\) \\
+    \bottomrule
+  \end{tabular}
+\end{center}
+
+The first backup can be read sequentially. Restoring the third requires us to move back and forth among the chunks written on all three days. The latest backup can be the most \textbf{fragmented}. Frequent seeks slow down restoration and prolong system downtime.
+
+Rearranging the chunks requires substantial I/O. Since backups share chunks, a good layout for one backup may be poor for another.
+
+\subsubsection{Containers and Capping}
+We group 4~KB or 8~KB chunks into 4~MB or 8~MB \textbf{containers}, the basic units of I/O. Even if we need only one chunk, we read the entire container. For a disk with a seek time of about 10~ms and a transfer rate of 100~MB/s, transferring 4~MB takes about 40~ms. We would like to use as many chunks as possible from each container read.
+
+\textbf{Capping} limits the number of old containers referenced by a segment.
+\begin{enumerate}[nosep]
+  \item Divide the backup stream into fixed-size segments, e.g., 20~MB each.
+  \item For each segment, identify the containers holding its duplicate chunks. Rank them by the number of matching chunks, breaking ties in favor of more recent containers.
+  \item Keep references to at most the top \(T\) containers, where \(T\) is the \textbf{capping level}. Write duplicates from the remaining containers as new chunks.
+\end{enumerate}
+
+For example, containers \(5,7,12,9,10\) supply \(5,3,3,1,1\) chunks, respectively. With \(T=3\), we keep references to containers \(5,7,12\) and copy the two remaining chunks into container \(14\) along with the new data. We now read four containers instead of six at the cost of two extra chunk copies.
+
+\subsubsection{Forward Assembly Area}
+The file recipe tells us the exact order of future accesses during a restore. We can prefetch the chunks needed for the next \(M\) bytes into an in-memory \textbf{forward assembly area}, place them in their logical order, and return the assembled data to the client.
+
+The evaluation used the reciprocal of the number of containers read per MB restored as a measure of restore speed. Capping improved this measure by \(2\)--\(6\) times with an \(8\%\) loss in deduplication effectiveness. The forward assembly area improved it by \(2\)--\(4\) times. These factors do not directly measure throughput in MB/s.
+
+\subsection{Encrypted Deduplication}
+Encrypting identical data under different keys generally produces different ciphertexts. This prevents the storage provider from detecting duplicates by comparing ciphertexts.
+
+\subsubsection{Convergent Encryption}
+For a plaintext chunk \(P\), let \(H(P)\) be its hash and let \(E_K\) and \(D_K\) denote symmetric encryption and decryption with key \(K\). With \textbf{convergent encryption},
+\[
+  K=H(P),\qquad C=E_K(P),\qquad P=D_K(C).
+\]
+Using the same deterministic encryption procedure, identical plaintext chunks give identical keys and ciphertexts. We can deduplicate the ciphertexts, but we must protect the hashes used for decryption.
+
+The key is derived entirely from the plaintext. If a chunk records a salary known to be an integer from \(1\) to \(100{,}000\), there are only \(100{,}000\) possible plaintexts. An observer can compare the ciphertext with the encryptions of candidate values without contacting the server. This is an \textbf{offline dictionary attack}.
+
+\subsubsection{Server-Aided Encryption}
+The client sends the fingerprint \(f\) to a key manager, which computes
+\[
+  K=\operatorname{OWF}(f,s),
+\]
+where \(\operatorname{OWF}\) is a one-way function and \(s\) is a random seed known only to the key manager. Identical fingerprints still give identical keys, but an outsider cannot derive the key from a guess alone.
+
+The key manager can limit the rate of requests to discourage online guessing. With \textbf{blinded key generation}, it can help generate the key without learning the fingerprint.
+
+\subsection{Dropbox Security}
+\subsubsection{Side Channels}
+With client-side deduplication across users, whether the server requests an upload reveals whether the data is already present. This \textbf{side channel} can reveal the existence of a file or help distinguish among a small number of possible file contents.
+
+\subsubsection{Historical Dropbox Implementation}
+The early implementation used SHA-256 fingerprints and encrypted data with AES-256 before storing it in S3. Encryption alone did not prevent the following problems.
+\begin{itemize}
+  \item \textbf{Hash value manipulation.} The server trusted a client-supplied fingerprint. On a hit, it linked the existing chunk to the requesting account without verifying that the client possessed the data.
+  \item \textbf{Stolen host ID.} A 128-bit host ID linked a device to its owner's account. Possession of this identifier was sufficient for authentication, so its disclosure exposed the account's files.
+  \item \textbf{Direct download.} The service authenticated the client but failed to check whether the requested chunk belonged to the account.
+  \item \textbf{Direct upload.} Chunks could be stored without being linked to an account, bypassing storage quotas.
+\end{itemize}
+
+Dropbox subsequently fixed the direct access problems, protected host IDs on disk, and discontinued the client-side deduplication scheme described above. Moving duplicate detection to the server still saves storage space but requires more upload bandwidth.
+
+Chunk size also affects the trade-off. Smaller chunks can expose more duplicate regions, but increase the number of fingerprints, index lookups, and references. Reusing more scattered chunks may further reduce restore performance.

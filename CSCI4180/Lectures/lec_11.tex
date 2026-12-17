@@ -1,0 +1,133 @@
+\chapter{Distributed Coordination and Tail Tolerance}
+\section{ZooKeeper}
+\subsection{Distributed Coordination}
+In a master-worker system, the master assigns work and the workers execute it. If the master crashes, no further work is assigned until a new master takes over. If a worker crashes, other workers may be waiting for its results. We need a way to keep track of available workers and agree on which process is the master.
+
+\textbf{ZooKeeper} is a highly available distributed coordination service. Applications use it for naming, group membership, configuration management, synchronization, and leader election.
+
+For example, HBase uses ZooKeeper to keep track of cluster state. Clients can locate servers through ZooKeeper. If a server crashes in the middle of a region assignment, the remaining servers can use the recorded state to coordinate recovery.
+
+\subsection{Architecture}
+An \textbf{ensemble} is a cluster of ZooKeeper servers. Each server keeps a copy of the data in memory. Clients can connect to different servers. A follower can serve reads locally but forwards updates to the leader.
+
+ZooKeeper uses the \textbf{ZooKeeper Atomic Broadcast (Zab)} protocol.
+\begin{enumerate}
+  \item \textbf{Leader election.} The servers elect a leader. The remaining servers act as followers. A quorum of servers must synchronize their state with the leader before normal operation resumes.
+  \item \textbf{Atomic broadcast.} The leader orders updates and broadcasts them to the followers. Once a majority of servers have persisted an update, the leader can commit it and the client can receive a successful response.
+\end{enumerate}
+
+Each update either succeeds in its entirety or fails. ZooKeeper processes requests from a given client in order. Clients observe a common order of updates, although they may have seen different numbers of updates at a particular instant. A client that has observed an update does not subsequently go back to an earlier state.
+
+\subsection{Data Model}
+ZooKeeper organizes \textbf{znodes} in a hierarchical namespace. For example, \texttt{/zoo} can represent a group and \texttt{/zoo/cow} a member of the group. Clients use absolute paths directly without opening or closing files.
+
+A znode typically stores a small amount of application metadata, with a default size limit of 1~MB. Reads and writes operate on the entire data value. There are no partial reads, partial writes, or rename operations.
+
+\subsubsection{Types of znodes}
+\begin{itemize}
+  \item A \textbf{persistent znode} remains until a client explicitly deletes it. We can use it to represent a group.
+  \item An \textbf{ephemeral znode} disappears when explicitly deleted or when the session that created it ends. If ZooKeeper hears nothing from a client for longer than the session timeout, the session expires. An ephemeral znode can therefore represent the presence of a group member.
+\end{itemize}
+
+Creating a znode with an existing path normally fails. With the \textbf{sequential} option, ZooKeeper appends a monotonically increasing number to a client-supplied prefix. The counter belongs to the parent znode. For example, two clients requesting \texttt{/zoo/fubar} may obtain \texttt{/zoo/fubar001} and \texttt{/zoo/fubar002}.
+
+Both persistent and ephemeral znodes can be sequential. In particular, \texttt{EPHEMERAL\_SEQUENTIAL} gives each participant a distinct position in an ordering and removes its entry when its session ends.
+
+\subsection{Client API}
+A client creates a \texttt{ZooKeeper} object when connecting to the service.
+\begin{itemize}[nosep]
+  \item \texttt{create(path, data, flags)} creates a znode of the specified type and returns its path.
+  \item \texttt{delete(path, version)} deletes the znode if its version matches the expected version.
+  \item \texttt{exists(path, watch)} checks whether the znode exists.
+  \item \texttt{getData(path, watch)} reads the data of the znode.
+  \item \texttt{setData(path, data, version)} replaces the data if the version matches.
+  \item \texttt{getChildren(path, watch)} returns the names of the immediate children.
+  \item \texttt{sync()} lets a client wait for pending updates to propagate to the server to which it is connected.
+\end{itemize}
+
+A \textbf{conditional update} prevents us from overwriting a value that has changed since we read it. Specifying version \(-1\) skips the version check.
+
+\subsubsection{Watches}
+A client can install a \textbf{watch} when checking for a znode, reading its data, or listing its children. The call returns the result of the query without waiting for a future change. When the corresponding event occurs, ZooKeeper invokes the \texttt{process()} callback of the client's \texttt{Watcher} on a separate thread.
+
+\begin{center}
+  \begin{tabular}{ll}
+    \toprule
+    Method & Events that can trigger the watch \\
+    \midrule
+    \texttt{exists()} & Znode created, deleted, or data changed \\
+    \texttt{getData()} & Znode deleted or data changed \\
+    \texttt{getChildren()} & Znode deleted or an immediate child added or removed \\
+    \bottomrule
+  \end{tabular}
+\end{center}
+
+A watch is triggered \textbf{only once}. Suppose we call \texttt{getChildren("/zoo", true)}. When a new member joins, the watcher receives a \texttt{NodeChildrenChanged} event. We list the children again to obtain the current membership and reinstall the watch. If the group itself is deleted, we receive \texttt{NodeDeleted} instead.
+
+\subsection{Distributed Lock Service}
+\subsubsection{Exclusive Lock}
+A client tries to create an ephemeral znode \texttt{/lock}. Only the first client succeeds and enters the critical section. The others use \texttt{exists()} to watch the lock and wait if it still exists.
+
+The owner deletes \texttt{/lock} on leaving the critical section. If its session expires, ZooKeeper removes the znode automatically. The \texttt{NodeDeleted} event wakes the waiting clients, which compete to create \texttt{/lock} again.
+
+With hundreds of waiting clients, each release generates many notifications and requests even though only one client can acquire the lock. This is the \textbf{herd effect}.
+
+\subsubsection{Avoiding the Herd Effect}
+Each client creates an ephemeral sequential child under a persistent lock znode. The client with the smallest sequence number owns the lock. Each other client watches only its immediate predecessor.
+
+\begin{lstlisting}[language=iJava]
+lock(l)
+  n = create(l + "/lock-", EPHEMERAL_SEQUENTIAL)
+  while (true)
+    C = getChildren(l, false)
+    if n has the smallest sequence number in C
+      return
+    p = predecessor of n in C
+    if exists(p, true)
+      wait for the watch event
+
+unlock(n)
+  delete(n)
+\end{lstlisting}
+
+Suppose the children are \texttt{lock-001}, \texttt{lock-002}, and \texttt{lock-003}. The second client watches the first, and the third watches the second. Releasing the first lock wakes only the second client.
+
+The predecessor may disappear between \texttt{getChildren()} and \texttt{exists()}. If it has already disappeared, we immediately list the children again. Even after a notification, we recheck the ordering since the predecessor may have left before acquiring the lock.
+
+\subsubsection{Read/Write Lock}
+Readers can share the lock, whereas a writer requires exclusive access. Readers and writers create ephemeral sequential children with prefixes \texttt{read-} and \texttt{write-} under the same parent. We compare their numerical suffixes.
+\begin{itemize}
+  \item A \textbf{writer} waits for all earlier readers and writers. It watches the child with the largest sequence number smaller than its own.
+  \item A \textbf{reader} waits only for earlier writers. It watches the most recent preceding writer, if any. If no earlier writer exists, it can proceed even if earlier readers are still present.
+\end{itemize}
+
+Several readers may watch the same writer. When that writer releases the lock, those readers can all proceed together.
+
+\subsection{Distributed Barrier}
+A \textbf{barrier} prevents any participant from proceeding until a specified number of participants have arrived. For example, with a threshold of three, the first two clients wait for the third.
+
+\begin{enumerate}[nosep]
+  \item Each arriving client creates an ephemeral sequential child under a persistent znode \texttt{/root}.
+  \item The client calls \texttt{getChildren()} with a watch and counts the children.
+  \item If the count is below the threshold, the client waits. The watcher's \texttt{process()} method notifies the waiting thread when the child list changes.
+  \item On waking up, the client repeats the query and reinstalls the watch. It proceeds once the count reaches the threshold.
+\end{enumerate}
+
+\subsection{Distributed Producer-Consumer Queue}
+Consider an unbounded first-in-first-out (FIFO) queue. A producer never waits for space, whereas a consumer must wait if the queue is empty.
+\begin{itemize}
+  \item A \textbf{producer} creates a sequential child under the queue znode and stores the element as its data.
+  \item A \textbf{consumer} lists the children with a watch. If there are no children, it waits for a notification and checks again. Otherwise, it reads and deletes the child with the smallest sequence number.
+\end{itemize}
+
+The sequence numbers give the insertion order. With several consumers, two may select the same child. Only the consumer that successfully deletes it should return the element. The other must retry.
+
+\subsection{Distributed Leader Election}
+Each candidate creates an ephemeral sequential child under a common parent and calls \texttt{getChildren()} with a watch. The candidate with the smallest sequence number becomes the leader.
+
+If the leader's session expires, its child disappears. The remaining clients receive a notification, list the children again, and select the smallest remaining sequence number. For example, if \texttt{client001} leaves, \texttt{client002} becomes the leader ahead of \texttt{client003}.
+
+\subsection{Configuration Management}
+We can store a configuration value as the data of a znode and use its path as the key. A client calls \texttt{getData(path, watcher)} to read the value and subscribe to changes. An administrator can call \texttt{setData(path, data, -1)} to replace the value unconditionally. On notification, the client reads the new value and reinstalls the watch.
+
+Yahoo!'s fetching service used ZooKeeper to elect a master and distribute configurations to fetchers. Katta, a distributed indexer, also used it to track group membership. Yahoo!'s message broker used it to distribute topics across machines and handle machine failures.

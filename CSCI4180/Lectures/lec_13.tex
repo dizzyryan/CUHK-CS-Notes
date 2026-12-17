@@ -1,0 +1,231 @@
+\chapter{Containerization and Serverless Computing}
+\section{Containerization}
+\subsection{Cloud-Native Applications}
+A \textbf{cloud-native application} is designed to take advantage of the scalability and flexibility of a cloud environment. Containers, microservices, service meshes, immutable infrastructure, and declarative APIs help us deploy and update applications in public, private, and hybrid clouds.
+
+A \textbf{container} provides lightweight resource isolation compared with a virtual machine. We package an application and its dependencies in a \textbf{container image} that can be stored, shared, and used to start containers on different machines.
+
+\subsection{Docker}
+Docker uses a client-server architecture.
+\begin{itemize}[nosep]
+  \item The \textbf{Docker client} sends requests to the daemon. The two often run on the same host.
+  \item The \textbf{Docker daemon} builds images, starts and stops containers, and pushes images to or pulls images from a registry.
+  \item A \textbf{Docker registry} is a repository of container images.
+\end{itemize}
+
+\subsubsection{Images and Layers}
+An image consists of multiple read-only layers. Each layer contains a subset of the files in the container's file system. When the daemon creates a container, it adds a writable layer on top of the image.
+
+Docker uses \textbf{copy-on-write (COW)}. Before modifying a file in a read-only layer, Docker copies the file to the writable layer and applies the changes to the copy. Other containers using the same image still see the original file. Removing the container normally discards its writable layer.
+
+Storage drivers, e.g., overlay drivers, map these layers to the underlying storage. Each daemon maintains its own local data and metadata. If many hosts need the same image, they may pull and store the same layers repeatedly. Fetching the layers from distributed storage can also delay container startup.
+
+\subsection{Kubernetes}
+A \textbf{Pod} is the smallest unit that Kubernetes deploys. It groups tightly coupled containers that serve a common purpose. A Pod has a name and labels. Its containers can share volumes, communicate through shared memory or POSIX queues, and reach one another via \texttt{localhost}. A shared volume can outlive an individual container within the Pod.
+
+\subsubsection{Cluster Architecture}
+The \textbf{control plane} makes cluster-wide decisions and responds to changes in cluster state.
+\begin{itemize}[nosep]
+  \item The \textbf{API server} is the entry point for requests to the cluster.
+  \item \textbf{etcd} is a consistent distributed key-value store that holds Kubernetes API objects, including configuration information and the desired and observed states of the system.
+  \item The \textbf{controller manager} runs controllers that watch for changes and take action when the observed state differs from the desired state.
+  \item The \textbf{scheduler} assigns Pods to worker nodes.
+\end{itemize}
+
+Each worker node runs a \textbf{kubelet} to maintain the Pods assigned to it, a container runtime to execute their containers, and a \textbf{kube-proxy} for network communication. The watch mechanism in etcd allows changes in stored state to propagate through the API server to the controllers.
+
+\section{Serverless Analytics}
+Serverless computing combines \textbf{Function as a Service (FaaS)} with managed backend services (\textbf{BaaS}). For example, we can run functions on AWS Lambda, Google Cloud Functions, or Azure Functions and keep application state in a separate storage service.
+
+A conventional cloud user can select a server instance and operating system and keep the program running until explicitly stopped. With cloud functions, an event triggers a short-lived execution. The provider manages deployment, scaling, and the underlying servers. The user works within limits on execution time, memory, and local storage but benefits from fine-grained billing.
+
+\subsection{Sharing Intermediate Data}
+We can run many short-lived functions in parallel for video encoding, distributed compilation, or MapReduce. In a multistage job, one stage produces \textbf{ephemeral data} that a later stage consumes.
+
+Direct communication is difficult because the functions are stateless and a producer may have finished by the time its consumer starts. Intermediate objects can range from hundreds of bytes to hundreds of MB and may be needed for only a few seconds.
+
+A common approach is to write intermediate results to a shared data store.
+\begin{itemize}
+  \item \textbf{Object stores} such as S3 scale automatically and store large objects at low cost. They are designed for long-term durability and may provide insufficient throughput for short-lived jobs.
+  \item \textbf{Databases} such as CouchDB or DynamoDB can also store intermediate results. In the comparison, DynamoDB had a 400~KB item size limit and relatively low throughput.
+  \item \textbf{Distributed caches} such as Redis provide low latency and high throughput, but provisioning enough DRAM for peak demand is expensive.
+\end{itemize}
+
+We want high throughput and low latency over a wide range of object sizes, with automatic scaling and fine-grained, pay-as-you-go billing. Fault tolerance is less critical when lost intermediate data can be regenerated by rerunning the producing tasks.
+
+\subsection{Pocket}
+\textbf{Pocket} is an elastic distributed store for sharing ephemeral data among serverless tasks. It allocates resources according to each job's requirements and adjusts the provisioned capacity as usage changes.
+
+\begin{enumerate}[nosep]
+  \item A job registers with the \textbf{controller}, which allocates storage, CPU, and network resources for the job.
+  \item The \textbf{metadata servers} direct requests to the appropriate storage servers. The functions transfer the data directly to or from those servers.
+  \item The \textbf{storage servers} use different media, including hard disks, flash, and DRAM. The job deregisters when it finishes so that its resources can be released.
+\end{enumerate}
+
+Pocket builds on Apache Crail for its metadata and storage servers and uses ReFlex for flash storage. Kubernetes manages the containers running the servers.
+
+\subsubsection{Performance and Cost}
+The evaluation ran Pocket on EC2 and used Lambda for MapReduce sort, video analytics, and distributed compilation. In the 100~GB sort, S3 spent considerably more time on intermediate I/O than Redis or Pocket.
+
+Sorting requires high throughput but is relatively insensitive to the latency of individual accesses. Pocket could therefore use NVMe flash in place of DRAM and achieve throughput similar to Redis. Across the evaluated jobs, Pocket saved about \(60\%\) of the cost while providing similar performance.
+
+\section{Serverless LLM Inference}
+\subsection{Serving an Inference Request}
+A developer uploads a \textbf{checkpoint} containing the model execution files and parameter files. The provider manages GPU allocation, scaling, and failure recovery. Users pay according to inference duration and the amount of data processed.
+
+Sharing a GPU cluster among many models improves utilization. For applications with unpredictable demand, users can avoid reserving expensive GPUs for long periods when there are few requests.
+
+\begin{enumerate}
+  \item The controller's \textbf{request router} looks for an instance already running the requested model. If one is available, it forwards the request to that instance.
+  \item Otherwise, the \textbf{model loading scheduler} selects a server with suitable GPUs. The server starts a process or container with an inference library such as vLLM.
+  \item The server retrieves the checkpoint from model storage and loads the parameters into GPU memory through SSD and DRAM.
+  \item The router forwards the request to the instance, which streams the generated tokens back to the client.
+\end{enumerate}
+
+\subsubsection{Token Generation}
+The input prompt is a sequence of tokens. A large language model (LLM) generates the output \textbf{autoregressively}, one token at a time, until it produces an end-of-sequence token. Each iteration reuses intermediate results in the \textbf{key-value (KV) cache} to avoid recomputing them for the preceding tokens.
+
+\begin{itemize}[nosep]
+  \item \textbf{First-token latency} is the time from submitting the request to receiving the first token. It includes any model startup delay.
+  \item \textbf{Per-token latency} is the average time to generate an output token, typically less than 100~ms in the examples.
+\end{itemize}
+
+The number of output tokens varies from request to request. An inference can take seconds or minutes, making it difficult to predict when a busy GPU will become available.
+
+\subsection{Cold Starts}
+A \textbf{warm start} uses an instance already loaded on a GPU. After a keep-alive period, the platform may reclaim an idle instance's GPUs for other models. If a request arrives when no instance is ready, we incur a \textbf{cold start}.
+
+In an Azure serverless trace with a five-minute keep-alive period, over \(40\%\) of the functions had cold-start rates above \(25\%\). About a quarter had cold-start rates above \(60\%\).
+
+For an LLM, the user must wait for the checkpoint download, model initialization, GPU memory allocation, tensor creation, and parameter transfer before receiving the first token. For example, downloading the 130~GB LLaMA-2-70B checkpoint at 5~GB/s takes at least
+\[
+  \frac{130\text{ GB}}{5\text{ GB/s}}=26\text{ s}.
+\]
+Even with the checkpoint already on a local NVMe SSD, loading this model with PyTorch took 84~s. Checkpoint formats designed for training and debugging can require substantial processing per tensor and underutilize the available I/O bandwidth.
+
+\subsubsection{Limitations of Simple Approaches}
+\begin{itemize}
+  \item \textbf{Keeping models warm.} A small model such as ResNet may be inexpensive to keep in GPU memory. A single LLM can occupy several costly GPUs.
+  \item \textbf{Caching in DRAM.} Checkpoints of hundreds of GB can quickly exhaust host memory. Cache misses require further downloads.
+  \item \textbf{Adding storage servers.} Faster servers and networks are expensive. Even with a 100~Gbps network interface, large downloads can take over 20~s.
+  \item \textbf{Scheduling by locality.} Waiting for a busy server that has a local checkpoint introduces an unpredictable queueing delay. Preempting the current inference may require reloading its model and recomputing its state elsewhere.
+\end{itemize}
+
+\subsection{ServerlessLLM}
+GPU servers already have substantial storage capacity and bandwidth. For example, an NVMe RAID-0 array can supply about 60~GB/s to DRAM, while several PCIe 5.0 links can provide an aggregate DRAM-to-GPU bandwidth of about 512~GB/s. Storing checkpoints across these tiers allows storage capacity and bandwidth to grow with the number of servers.
+
+\subsubsection{Checkpoint Layout}
+During training, checkpoints are written frequently and loaded infrequently. For inference, a model may be uploaded once and loaded repeatedly. ServerlessLLM organizes the checkpoint for fast loading.
+\begin{itemize}[nosep]
+  \item \textbf{Model execution files} describe the architecture, tensor shapes, and parallel execution plan.
+  \item \textbf{Parameter files} group the tensors for each GPU into a partition of contiguous binary data. We can read the data sequentially in chunks without deserializing individual tensors.
+  \item A \textbf{tensor index} maps each tensor name to its GPU ID, word-aligned offset, and size.
+\end{itemize}
+
+A model manager loads the parameters into GPU memory and shares the base addresses with the inference process using CUDA interprocess communication. The inference process locates each tensor at its partition's base address plus the offset in the index. This allows parameter loading to overlap with model initialization.
+
+\subsubsection{Multi-Tier Loading}
+The loading subsystem pipelines chunks through the storage hierarchy.
+\[
+  \text{Remote storage}\longrightarrow\text{Local SSDs}
+  \longrightarrow\text{Pinned DRAM}\longrightarrow\text{GPU memory}.
+\]
+Loading can begin at the tier where the checkpoint is already available.
+\begin{itemize}
+  \item A memory pool of fixed-size chunks reduces fragmentation and allows fine-grained control over which chunks to cache.
+  \item Direct I/O (\texttt{O\_DIRECT}) and pinned memory reduce redundant copies and variation due to the operating system's cache.
+  \item Multiple I/O threads within a tier exploit parallel SSD channels and PCIe links. As each thread finishes a chunk, it places the chunk index in the next tier's work queue. Different tiers can therefore process different chunks concurrently.
+\end{itemize}
+
+\subsection{Live Migration}
+Suppose a request for model \(B\) arrives while model \(A\) is running on server~2.
+\begin{center}
+  \begin{tabular}{lccc}
+    \toprule
+    & GPU & DRAM & SSD \\
+    \midrule
+    Server 1 & Idle & \(A\) & \(B\) \\
+    Server 2 & Running \(A\) & \(B\) & --- \\
+    \bottomrule
+  \end{tabular}
+\end{center}
+
+Starting \(B\) on server~1 uses the free GPU but requires a slow SSD load. Waiting for server~2 gives a faster load from DRAM but leaves server~1 idle. Preempting \(A\) on server~2 lets \(B\) start quickly but interrupts \(A\) until it can resume on server~1.
+
+With \textbf{live migration}, server~1 loads \(A\) while server~2 continues generating tokens. We then move the inference to server~1 and load \(B\) from DRAM on server~2.
+
+\subsubsection{Migrating Inference State}
+The KV cache can occupy several GB or even tens of GB, whereas the input and output tokens occupy only tens to hundreds of KB. We transfer the tokens and recompute the KV cache at the destination. Recomputing the cache for 1,000 known tokens takes roughly as long as generating 100 new tokens.
+
+\begin{enumerate}
+  \item The scheduler asks the destination to load \(A\), unless an idle instance is already available. It then gives the source the destination's address.
+  \item The source sends the input tokens and the output tokens generated so far. The destination reconstructs the KV cache while the source continues generating tokens.
+  \item The destination catches up with the source over successive rounds. Once the gap is small, the source stops and returns the full token sequence to the router with a \texttt{migrated} flag.
+  \item The scheduler unloads \(A\) at the source and starts loading \(B\). The router updates its routing table and sends the full sequence to the destination, which finishes catching up and continues the inference.
+\end{enumerate}
+
+\subsubsection{Completion and Failures}
+\begin{itemize}[nosep]
+  \item If the inference finishes during migration, the source returns the result normally and the scheduler stops the resume operation at the destination.
+  \item If the destination fails during loading or resumption, the source continues the inference.
+  \item If the source fails before migration starts, the scheduler aborts the migration and unloads the destination model. If the source fails during migration, the destination also clears the partially reconstructed KV cache.
+\end{itemize}
+
+\subsection{Model Scheduling}
+The scheduler compares the estimated startup times of candidate servers, accounting for checkpoint locality, outstanding loads, and any required migration.
+
+\subsubsection{Loading Time}
+Let \(q\) be the waiting time for pending loads on the server, \(n\) the model partition size, and \(b\) the bandwidth of the slowest tier on the loading path. Then
+\[
+  T_{\mathrm{load}}\approx q+\frac{n}{b}.
+\]
+Since the tiers are pipelined, the slowest tier limits the transfer rate. Each server processes model loading tasks sequentially to limit bandwidth contention. The scheduler updates the bandwidth estimates using reports from the servers.
+
+\subsubsection{Migration Time}
+Transferring tokens takes only milliseconds, so reconstructing the KV cache accounts for most of the resumption time. Let \(t_{\mathrm{in}}\) and \(t_{\mathrm{out}}\) denote the numbers of input and output tokens. The scheduler uses a linear model with fitted parameters \(a\) and \(b_0\).
+\[
+  T_{\mathrm{resume}}\approx a(t_{\mathrm{in}}+t_{\mathrm{out}})+b_0,
+  \qquad t_{\mathrm{out}}\approx\frac{d}{t}.
+\]
+The router knows the elapsed inference time \(d\) and average time per token \(t\). It can therefore estimate the output length without polling each server.
+
+The scheduler selects the server with the lowest estimated startup time. It records GPU availability and checkpoint locations in DRAM and on SSDs in a reliable key-value store such as etcd or ZooKeeper. After a crash, it reloads the latest state and synchronizes with the servers.
+
+\subsection{Performance and Limitations}
+The loading experiment compared local checkpoint loading times for several model sizes.
+\begin{center}
+  \begin{tabular}{lrrr}
+    \toprule
+    Model & PyTorch & Safetensors & ServerlessLLM \\
+    \midrule
+    OPT-2.7B & 3.0~s & 1.8~s & 0.5~s \\
+    OPT-13B & 14.0~s & 8.2~s & 2.0~s \\
+    OPT-30B & 34.0~s & 18.5~s & 4.5~s \\
+    OPT-66B & 80.0~s & 45.0~s & 10.0~s \\
+    LLaMA-2-70B & 84.0~s & 48.0~s & 10.3~s \\
+    Falcon-40B & 50.0~s & 25.0~s & 6.2~s \\
+    \bottomrule
+  \end{tabular}
+\end{center}
+
+The end-to-end experiment used a four-server GPU cluster and bursty arrivals based on an Azure serverless trace. The mean startup latency also depended on how long each request occupied the GPUs. Inferences on ShareGPT lasted about \(3.7\) times as long as those on GSM8K.
+
+\begin{center}
+  \begin{tabular}{llrrr}
+    \toprule
+    Dataset & Model & Ray Serve & Ray Serve with cache & ServerlessLLM \\
+    \midrule
+    GSM8K & OPT-6.7B & 12.1~s & 8.2~s & 0.8~s \\
+          & OPT-13B & 142.8~s & 140.1~s & 0.9~s \\
+          & OPT-30B & 213.0~s & 199.2~s & 7.5~s \\
+    \midrule
+    ShareGPT & OPT-6.7B & 27.6~s & 17.9~s & 0.8~s \\
+             & OPT-13B & 182.2~s & 162.4~s & 1.6~s \\
+             & OPT-30B & 260.2~s & 261.8~s & 89.8~s \\
+    \bottomrule
+  \end{tabular}
+\end{center}
+
+For OPT-30B, ServerlessLLM's mean startup latency increased from 7.5~s to 89.8~s on the longer workload. Migration can improve locality but cannot create free GPU capacity when the cluster is saturated.
+
+The scheduler is centralized and assumes round-robin checkpoint placement across SSDs. Sequential loading makes estimates more predictable but limits concurrency. The scheduler treats models equally and does not provide fairness guarantees for concurrent loads.

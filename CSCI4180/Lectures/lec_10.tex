@@ -1,0 +1,143 @@
+\section{Facebook Photo Storage}
+\subsection{Access Patterns}
+Facebook stores four \textbf{images} for each uploaded \textbf{photo}, namely the large, medium, small, and thumbnail versions. By October 2010, 65 billion photos occupied 20~PB as 260 billion images. Facebook served about one million images per second.
+
+A \textbf{content delivery network (CDN)} caches frequently requested content at geographically distributed locations. A browser obtains a web page containing image URLs and requests the images from the CDN. A cache hit avoids contacting the original storage server. However, the content provider has less control over when a cached copy expires.
+
+On many web sites, most requests are for recent content. Photo requests have a \textbf{long tail}. Each old photo may receive few requests, but together they account for substantial traffic. About \(15\%\) of requests were for photos more than a year old. We therefore need to serve cache misses efficiently.
+
+\subsection{NFS-Based Storage}
+The upload tier scaled each photo and saved the images on commercial Network File System (NFS) storage appliances. A separate photo serving tier handled HTTP requests.
+
+Storing each image as a file generated so many directory entries and inodes that the metadata could not fit in the storage tier's cache. Even with the optimized layout, fetching an uncached image could require three disk I/Os.
+\begin{enumerate}[nosep]
+  \item Read the directory metadata to locate the file.
+  \item Read the inode to determine where the data resides.
+  \item Read the image itself.
+\end{enumerate}
+
+For a small image, looking up the metadata may cost more I/O operations than reading the data. Keeping all the information needed to locate the image in memory reduces the cost to a single disk I/O.
+
+\subsection{Haystack}
+\textbf{Haystack} combines photo serving and storage on commodity machines. It uses a compact index to minimize disk I/O and replicates photos across geographically distinct locations for fault tolerance.
+
+\subsubsection{Architecture}
+\begin{itemize}
+  \item The \textbf{Haystack Directory} maps logical volumes to physical volumes, balances writes across logical volumes, and identifies volumes that are full or have been made read-only for operational reasons. It also decides whether to direct a request through the CDN or directly to the Haystack Cache.
+  \item The \textbf{Haystack Cache} uses a distributed hash table indexed by photo ID. On a miss, it fetches the image from the Store and returns it to the requester.
+  \item Each \textbf{Haystack Store} machine manages multiple physical volumes and handles reads, writes, and deletions.
+\end{itemize}
+
+When a user visits a page, the web server obtains the photo URLs from the Directory. A URL identifies the CDN, Cache, Store machine, logical volume, and photo. On a miss, the CDN removes its part of the URL and forwards the request to the Cache. The Cache does the same when forwarding a miss to the Store.
+
+The Cache admits a fetched image only if the request came directly from a browser and the Store machine is write-enabled. This avoids caching images already handled by the CDN and reduces the read load on machines that also handle uploads.
+
+\subsubsection{Store and Index Files}
+A \textbf{store file} consists of a superblock followed by a sequence of \textbf{needles}. Each needle represents one image. New needles are appended to the end of the file.
+
+\begin{itemize}[nosep]
+  \item A 64-bit key identifies the photo. An alternate key identifies the image size.
+  \item A random cookie makes it difficult to retrieve an image by guessing its ID.
+  \item The needle also contains flags including a deletion flag, the data size, the image data, a checksum, and header and footer markers for recovery.
+\end{itemize}
+
+A separate \textbf{index file} records the keys, flags, offset, and size of each needle in store file order. It omits the image data, occupies less than \(1\%\) of the store file, and helps rebuild the in-memory index after a failure.
+
+Eliminating directory structures and file names reduces the in-memory metadata to about 10 bytes per image or 40 bytes per photo. A machine storing 10~TB of data needs about 10~GB of metadata.
+
+\subsubsection{Store Operations}
+We count a seek followed by a sequential transfer as one disk I/O. The following costs are per replica.
+\begin{itemize}
+  \item \textbf{Read.} Look up the image in the in-memory index to obtain its offset in the appropriate volume. Assuming the store file is already open, one seek and sequential read retrieves the image.
+  \item \textbf{Write.} Append the four images of a photo together to the store file, append their entries to the index file, and update the in-memory index. This takes two disk I/Os. The write goes to three replicas.
+  \item \textbf{Delete.} Remove the entries from the in-memory index so that subsequent lookups fail immediately. Mark the four needles and the four index entries as deleted on each replica. This may require eight separate seek-and-write operations per replica.
+\end{itemize}
+
+About \(25\%\) of photos were deleted in a year. To reclaim space, garbage collection copies the store file, skipping deleted needles.
+
+\subsubsection{Performance}
+About 120 million daily uploads generated \(120\text{ million}\times 4\times 3=1.44\) billion image writes across replicas. Users viewed 80--100 billion images per day, of which \(84.4\%\) were small images. About 10 billion reads reached the Store.
+
+The Haystack Cache hit rate was generally around \(80\%\)--\(90\%\) for eligible images. Over three weeks, read latency was typically 7--12~ms. The RAID controller performed writes asynchronously, resulting in a much shorter observed write latency.
+
+\subsection{Warm BLOB Storage}
+A \textbf{binary large object (BLOB)} is created once, can be read many times, and may be deleted. Its contents are immutable. Examples include photos, videos, documents, and heap dumps. Their sizes and access frequencies vary considerably.
+
+\begin{itemize}[nosep]
+  \item \textbf{Hot} BLOBs receive frequent requests.
+  \item \textbf{Warm} BLOBs receive relatively few requests but still need to be readily accessible.
+  \item \textbf{Cold} BLOBs are rarely accessed. Retrieval may take hours or days.
+\end{itemize}
+
+Content less than a day old received over 100 times the request rate of year-old content. Seven of nine BLOB types became warm in less than a week. Photos took about three months and profile photos about a year. With a common age cutoff of one month, over \(80\%\) of the objects were classified as warm.
+
+Haystack handles creates and most deletes. A router directs reads to Haystack for hot data or \textbf{f4} for warm data. Since warm data accounts for so much storage but relatively little traffic, reducing its storage overhead is particularly important.
+
+\subsubsection{Fault Tolerance in Haystack}
+Haystack stores three replicas on separate hosts in distinct racks. Each host uses RAID-6 with ten data disks and two parity disks. The \textbf{redundancy factor}, i.e., the physical storage per unit of logical data, is
+\[
+  3\times\frac{10+2}{10}=3.6.
+\]
+Each RAID group tolerates two disk failures. Losing all three replicas can therefore require as few as nine disk failures, with three failures in each group.
+
+\subsection{Erasure Coding}
+An \((n,k)\) \textbf{erasure code} divides the data into \(k\) blocks and generates \(n-k\) parity blocks. We distribute the \(n\) blocks of a \textbf{stripe} across \(n\) nodes. With the codes considered here, any \(k\) blocks suffice to recover the original data, so we can tolerate any \(n-k\) block failures.
+
+For example, a \((4,2)\) code stores \(A,B,A+B,A+2B\) on four nodes using suitable finite field arithmetic. If we lose \(A\) and \(B\), subtracting \(A+B\) from \(A+2B\) gives \(B\). We can then recover \(A\) from \(A+B\).
+
+We can also encode using only bitwise XOR. Splitting each data block into two parts gives the following example, where \(+\) denotes XOR.
+\begin{center}
+  \begin{tabular}{cccc}
+    \toprule
+    Node 1 & Node 2 & Node 3 & Node 4 \\
+    \midrule
+    \(A\) & \(C\) & \(A+C\) & \(A+D\) \\
+    \(B\) & \(D\) & \(B+D\) & \(B+C+D\) \\
+    \bottomrule
+  \end{tabular}
+\end{center}
+
+\subsubsection{Encoding and Decoding}
+Let \(\mathbf{x}\) be the column vector of \(k\) data blocks. The \(n\times k\) \textbf{generator matrix} \(G\) consists of the \(k\times k\) identity matrix \(I_k\) and an \((n-k)\times k\) matrix \(P\) of parity coefficients.
+\[
+  \mathbf{y}=G\mathbf{x}
+    =\begin{bmatrix}I_k\\P\end{bmatrix}\mathbf{x}
+    =\begin{bmatrix}\mathbf{x}\\P\mathbf{x}\end{bmatrix}.
+\]
+The first \(k\) blocks contain the original data. Let \(\mathbf{y}'\) contain any \(k\) available blocks and let \(A\) consist of the corresponding rows of \(G\). Then
+\[
+  \mathbf{y}'=A\mathbf{x}
+  \quad\Longrightarrow\quad
+  \mathbf{x}=A^{-1}\mathbf{y}'.
+\]
+To recover from any \(n-k\) failures, every such \(A\) must be invertible. \textbf{Reed--Solomon (RS) codes} achieve this with the minimum storage redundancy for the required fault tolerance. Repairing even one lost block generally requires reading \(k\) blocks, resulting in \textbf{read amplification}.
+
+\subsection{Fault Tolerance in f4}
+An f4 \textbf{cell} consists of 14 racks, each with 15 hosts and 30 drives of 4~TB per host, giving about 25~PB of raw storage. Each 1~GB block holds multiple BLOBs to reduce metadata overhead.
+
+Within a cell, f4 places the 14 blocks of an RS\((14,10)\) stripe on 14 different racks. A single drive, host, or rack failure can remove at most one block from a given stripe. We can lose up to four blocks and still recover the stripe.
+
+To tolerate a data center failure, we need redundancy across data centers as well.
+\begin{itemize}
+  \item \textbf{Double replication.} Store a copy of the encoded stripe in each of two data centers. The redundancy factor is \((14/10)\times 2=2.8\).
+  \item \textbf{Geo-distributed XOR coding.} Store two stripes in different data centers and their XOR in a third. Either stripe can be reconstructed from the other stripe and the XOR. The redundancy factor is \((14/10)\times (3/2)=2.1\).
+\end{itemize}
+
+\begin{center}
+  \begin{tabular}{lccc}
+    \toprule
+    & Haystack & f4 with replication & f4 with XOR \\
+    \midrule
+    Redundancy factor & \(3.6\) & \(2.8\) & \(2.1\) \\
+    Disk failures & 9 & 10 & 10 \\
+    Host failures & 3 & 10 & 10 \\
+    Rack failures & 3 & 10 & 10 \\
+    Data center failures & 3 & 2 & 2 \\
+    Copies serving normal reads & 3 & 2 & 1 \\
+    \bottomrule
+  \end{tabular}
+\end{center}
+
+The failure counts are the \textbf{minimum numbers that can cause data loss} under the placements compared. For example, five failures can make a stripe unrecoverable locally. Another five appropriately placed failures can prevent recovery from the other data centers.
+
+Haystack can spread read requests over more copies. With XOR coding, only one copy normally serves a given BLOB. The measured f4 read latency was about 30~ms at the 80th percentile and 80~ms at the 99th percentile.

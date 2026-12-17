@@ -1,0 +1,123 @@
+\section{Tail Tolerance}
+\subsection{Tail Latency}
+\textbf{Tail latency} refers to response times at high percentiles, e.g., the 95th or 99th percentile. If \(\Pr[L>x]\) remains appreciable even for large \(x\), a significant fraction of requests experience long delays.
+
+A low average latency does not guarantee good performance for interactive queries. For example, a service-level agreement (SLA) may require \(99.9\%\) of requests to complete within 300~ms. In MapReduce, a few stragglers can determine the completion time of an entire job.
+
+\subsubsection{Variability at Scale}
+Suppose we divide a request into \(n\) sub-operations, issue them to different servers in parallel, and wait for all of them. Let \(L_i\) be the latency of sub-operation \(i\). The request latency is
+\[
+  L=\max\{L_1,\ldots,L_n\}.
+\]
+Assume that the latencies are independent and that each sub-operation takes more than one second with probability \(0.01\). For the request to finish within one second, every sub-operation must finish within one second. Hence,
+\[
+  \begin{aligned}
+    \Pr[L>1\text{ s}]
+      &=1-\Pr[L_1\leq 1\text{ s},\ldots,L_n\leq 1\text{ s}]\\
+      &=1-(1-0.01)^n.
+  \end{aligned}
+\]
+For one server the probability is \(1\%\). For 100 servers it increases to about \(63.4\%\). Parallelism can reduce the work per server while increasing the chance of encountering a slow server.
+
+Measurements from a Google service illustrate the cost of waiting for the last few responses.
+\begin{center}
+  \begin{tabular}{lrrr}
+    \toprule
+    Completion condition & 50th percentile & 95th percentile & 99th percentile \\
+    \midrule
+    One randomly selected leaf & 1~ms & 5~ms & 10~ms \\
+    \(95\%\) of leaf requests & 12~ms & 32~ms & 70~ms \\
+    All leaf requests & 40~ms & 87~ms & 140~ms \\
+    \bottomrule
+  \end{tabular}
+\end{center}
+At the 99th percentile, waiting for the last \(5\%\) of responses doubled the latency from 70~ms to 140~ms.
+
+\subsubsection{Sources of Variability}
+Servers share CPUs, disks, switches, and file systems. Queueing, background daemons, maintenance, garbage collection, CPU power limits, and power-saving modes can all delay a request. Treating every slow response as a hard failure would result in many unnecessary replacements.
+
+\begin{itemize}
+  \item \textbf{Service classes.} Distinguish classes of requests and schedule them separately at a higher level.
+  \item \textbf{Head-of-line blocking.} A long request at the front of a queue delays short requests behind it. Divide the long request into smaller pieces and interleave them with other requests.
+  \item \textbf{Background activities.} Synchronize disruptive work across servers. Otherwise, different servers may be busy at different times, delaying many requests that need responses from all of them.
+  \item \textbf{Caching.} Caching data on slow nodes helps on a hit. Unless the whole working set fits in the cache, a request may still have to wait for a slow node.
+\end{itemize}
+
+\subsection{Tail-Tolerant Techniques}
+\subsubsection{Within a Request}
+Replication allows us to obtain the same data from another server when one replica responds slowly.
+\begin{itemize}
+  \item \textbf{Hedged requests.} Send the request to one server. If there is no response after a short delay, send a copy to another replica. Accept the first response and cancel outstanding requests. The delay avoids sending extra requests in the common case.
+  \item \textbf{Tied requests.} Enqueue copies at several servers simultaneously. When one server starts processing its copy, it tells the others to cancel theirs. This reduces the time spent waiting in a long queue while limiting duplicate work.
+\end{itemize}
+
+In Google's implementation, tied requests reduced median latency by \(16\%\) and 99.9th percentile latency by \(40\%\).
+
+\subsubsection{Across Requests}
+\begin{itemize}
+  \item \textbf{Micro-partitions.} Create many more partitions than servers. We can balance the load by moving individual partitions, e.g., tablets in BigTable.
+  \item \textbf{Selective replication.} Detect or predict which items or partitions will become hot. Create more replicas of these items to spread the load.
+  \item \textbf{Latency-induced probation.} Temporarily stop sending normal requests to a slow server. Send \textbf{shadow requests} to measure its performance without making clients wait for it. Resume normal service when it recovers.
+\end{itemize}
+
+\subsubsection{Special Cases}
+\begin{itemize}
+  \item \textbf{Good-enough responses.} If the application can tolerate slightly incomplete results, e.g., in a PageRank computation, return once a sufficient fraction of the servers have responded.
+  \item \textbf{Canary requests.} Before issuing a request to thousands of servers, try it on one or two servers. Proceed only if they return a successful response within a reasonable time. This avoids wasting work on a request likely to fail.
+\end{itemize}
+
+\subsection{Tail Latency in Storage}
+Disk performance can deteriorate because of a weak disk head, vibration, faulty fans, firmware bugs, or bad sector remapping. Bandwidth can drop by \(80\%\) and delays can last seconds. SSDs can also experience slowdowns of \(4\)--\(100\) times due to firmware problems or garbage collection.
+
+\subsubsection{Measuring Slowdown}
+A NetApp field study examined 458,482 disks and 4,069 SSDs in RAID groups over about 857 million disk hours and 7.5 million SSD hours. Most requests accessed a full stripe, so the latency of the slowest participating drive was particularly important.
+
+Let \(L_i\) be the average I/O latency of data drive \(i\) in a given hour. We compare drives within the same RAID group over the same hour.
+\[
+  L_{\mathrm{median}}=\operatorname{median}(L_1,\ldots,L_N),
+  \qquad S_i=\frac{L_i}{L_{\mathrm{median}}}.
+\]
+A \textbf{slow drive hour} is one in which \(S_i\geq 2\). Let \(T_1,T_2,T_3\) be the largest, second largest, and third largest slowdowns in the group, respectively.
+
+For example, suppose the hourly average latencies are \(10,9,22,8,11\)~ms. The median is 10~ms, giving slowdowns of \(1,0.9,2.2,0.8,1.1\). Hence, \(T_1=2.2\), \(T_2=1.1\), and \(T_3=1\). Only the third drive is slow.
+
+\subsubsection{Frequency and Duration}
+\begin{center}
+  \begin{tabular}{lrr}
+    \toprule
+    Measurement & Disks & SSDs \\
+    \midrule
+    Drive hours with \(S_i\geq 2\) & \(0.22\%\) & \(0.58\%\) \\
+    RAID group hours with \(T_1\geq 2\) & \(1.50\%\) & \(2.23\%\) \\
+    Drives with at least one slow hour & \(25\%\) & \(29\%\) \\
+    Repeat slowdowns within a day of the previous one & \(90\%\) & \(85\%\) \\
+    \bottomrule
+  \end{tabular}
+\end{center}
+
+A small fraction of slow drive hours can affect a much larger fraction of RAID group hours. Faster devices do not necessarily have fewer relative slowdowns. Slowdowns can persist for several hours and exhibit strong \textbf{temporal locality}.
+
+\subsubsection{Workload Dependence}
+Let \(R_i\) be the I/O rate of drive \(i\). The \textbf{rate imbalance} of a group is
+\[
+  \mathrm{RI}=\frac{\max_i R_i}{\operatorname{median}(R_1,\ldots,R_N)}.
+\]
+Only about \(5\%\) of slowdowns coincided with high rate imbalance, and only about \(5\%\) of imbalances coincided with slowdowns. I/O size imbalance showed a similar pattern. Neither explained most slowdowns.
+
+\begin{itemize}[nosep]
+  \item Slowdowns were often \textbf{silent}, with no explicit drive event. There was no clear correlation with time of day.
+  \item Older disks tended to slow down more frequently. SSDs showed no such age correlation, but stability varied by vendor. Single-level cell SSDs were slightly more stable than multi-level cell SSDs.
+  \item Only \(4\%\)--\(8\%\) of affected drives were unplugged within 24 hours. Of these, \(89\%\)--\(100\%\) were plugged back in.
+\end{itemize}
+The measurements are hourly averages, so they do not reveal the behavior of individual I/O requests within an hour.
+
+\subsubsection{Tail-Tolerant RAID}
+With two parity drives, we can reconstruct up to two missing data blocks. For a full-stripe read, bypassing the two slowest data drives can reduce the delay due to data drives from \(T_1\) to \(T_3\), provided the parity blocks are available in time.
+
+\begin{itemize}
+  \item \textbf{Reactive.} If a data drive has not responded by a timeout, issue additional reads to the parity drives. We save extra I/O in the common case but pay the timeout when a drive is slow.
+  \item \textbf{Proactive.} Read parity blocks concurrently with the original data blocks. This avoids waiting for a timeout but generates extra traffic even when all data drives respond quickly.
+  \item \textbf{Adaptive.} Start with the reactive policy. If the same drive repeatedly times out, switch to proactive reads to exploit temporal locality.
+\end{itemize}
+
+For writes, caching can help absorb temporary delays.
