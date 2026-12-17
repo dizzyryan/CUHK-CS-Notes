@@ -34,7 +34,9 @@ Creating a znode with an existing path normally fails. With the \textbf{sequenti
 Both persistent and ephemeral znodes can be sequential. In particular, \texttt{EPHEMERAL\_SEQUENTIAL} gives each participant a distinct position in an ordering and removes its entry when its session ends.
 
 \subsection{Client API}
-A client creates a \texttt{ZooKeeper} object when connecting to the service.
+The server configuration file \texttt{zoo.cfg} specifies the basic time unit (\texttt{tickTime}), the data directory (\texttt{dataDir}), and the port for client connections (\texttt{clientPort}). In the example, the time unit is 2,000~ms and the client port is 2181.
+
+A Java client creates a \texttt{ZooKeeper} object when connecting to the service.
 \begin{itemize}[nosep]
   \item \texttt{create(path, data, flags)} creates a znode of the specified type and returns its path.
   \item \texttt{delete(path, version)} deletes the znode if its version matches the expected version.
@@ -77,17 +79,17 @@ Each client creates an ephemeral sequential child under a persistent lock znode.
 
 \begin{lstlisting}[language=iJava]
 lock(l)
-  n = create(l + "/lock-", EPHEMERAL_SEQUENTIAL)
+  n = create(l + "/lock-", data, EPHEMERAL_SEQUENTIAL)
   while (true)
     C = getChildren(l, false)
     if n has the smallest sequence number in C
-      return
+      return n
     p = predecessor of n in C
     if exists(p, true)
       wait for the watch event
 
 unlock(n)
-  delete(n)
+  delete(n, -1)
 \end{lstlisting}
 
 Suppose the children are \texttt{lock-001}, \texttt{lock-002}, and \texttt{lock-003}. The second client watches the first, and the third watches the second. Releasing the first lock wakes only the second client.

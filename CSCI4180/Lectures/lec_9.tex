@@ -180,6 +180,8 @@ The early implementation used SHA-256 fingerprints and encrypted data with AES-2
   \item \textbf{Direct upload.} Chunks could be stored without being linked to an account, bypassing storage quotas.
 \end{itemize}
 
-Dropbox subsequently fixed the direct access problems, protected host IDs on disk, and discontinued the client-side deduplication scheme described above. Moving duplicate detection to the server still saves storage space but requires more upload bandwidth.
+In the study, researchers could retrieve the first 4~MB of \(97\%\) of the sampled files. This establishes the presence of the tested chunks but does not tell us whether the complete files were stored. All the unlinked test data was still available after one month.
+
+Dropbox subsequently fixed the direct access problems, encrypted host IDs on disk, and discontinued the client-side deduplication scheme described above. Moving duplicate detection to the server still saves storage space but requires more upload bandwidth.
 
 Chunk size also affects the trade-off. Smaller chunks can expose more duplicate regions, but increase the number of fingerprints, index lookups, and references. Reusing more scattered chunks may further reduce restore performance.

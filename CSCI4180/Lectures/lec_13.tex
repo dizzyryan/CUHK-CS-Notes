@@ -208,6 +208,8 @@ The loading experiment compared local checkpoint loading times for several model
   \end{tabular}
 \end{center}
 
+ServerlessLLM loaded the checkpoints \(6.0\)--\(8.2\) times as fast as PyTorch and \(3.6\)--\(4.7\) times as fast as Safetensors.
+
 The end-to-end experiment used a four-server GPU cluster and bursty arrivals based on an Azure serverless trace. The mean startup latency also depended on how long each request occupied the GPUs. Inferences on ShareGPT lasted about \(3.7\) times as long as those on GSM8K.
 
 \begin{center}

@@ -2,7 +2,9 @@
 \subsection{Consistency and Availability}
 Suppose initially \(x=y=0\). Process \(A\) writes \(1\) to \(x\), writes \(1\) to \(y\), and reads \(x\). Process \(B\) repeatedly reads \(y\) until it sees \(1\), then reads \(x\).
 
-If the operations take effect in program order and each read returns the latest value, both processes print \(1\). With replication, \(B\) may see the update to \(y\) before the update to \(x\) reaches the replica it reads from. Hence, \(B\) may print \(0\). Even \(A\) needs a guarantee that it can read its own writes.
+Under \textbf{strict consistency}, each read returns the result of the most recent write to that item. If the operations take effect in program order, both processes print \(1\).
+
+A memory barrier can enforce ordering on a single machine. With replication, \(B\) may see the update to \(y\) before the update to \(x\) reaches the replica it reads from. Hence, \(B\) may print \(0\). Even \(A\) needs a guarantee that it can read its own writes.
 
 \subsubsection{CAP Theorem}
 \begin{itemize}[nosep]
@@ -45,7 +47,35 @@ Adding a server changes the divisor to \(n+1\). Many keys now map to different s
 
 With \textbf{consistent hashing}, we arrange the identifiers of nodes and keys on a ring. The \textbf{successor} of an identifier is the first node at or after it in the clockwise direction. Each node is responsible for the interval from its predecessor, exclusive, to itself, inclusive.
 
-Suppose the ring contains nodes \(10,20,30,40,50,60\).
+Suppose the ring contains nodes \(10,20,30,40,50,60\). Consider the range initially assigned to node \(30\).
+\begin{center}
+  \begin{tikzpicture}
+    \foreach \x/\heading in {0/Before,6/After}{
+      \begin{scope}[shift={(\x,0)}]
+        \draw[thick] (0,0) circle (1.55);
+        \draw[very thick,blue] (-10:1.55) arc (-10:-60:1.55);
+        \ifnum\x=6
+          \draw[very thick,ForestGreen] (-10:1.55) arc (-10:-40:1.55);
+          \fill[ForestGreen] (-40:1.55) circle (2pt);
+          \node[ForestGreen] at (-40:1.95) {\(26\)};
+        \fi
+        \foreach \id/\angle in {10/40,20/-10,30/-60,40/-110,50/-160,60/-210}{
+          \fill (\angle:1.55) circle (2pt);
+          \node at (\angle:1.95) {\(\id\)};
+        }
+        \draw[->,thick] (120:0.85) arc (120:60:0.85);
+        \node at (0,0) {\heading};
+        \ifnum\x=0
+          \node[blue] at (0,-0.55) {\((20,30]\)};
+        \else
+          \node[ForestGreen] at (0,-0.45) {\((20,26]\)};
+          \node[blue] at (0,-0.9) {\((26,30]\)};
+        \fi
+      \end{scope}
+    }
+  \end{tikzpicture}
+\end{center}
+
 \begin{itemize}[nosep]
   \item \textbf{Node join.} Node \(30\) is responsible for \((20,30]\). When node \(26\) joins, only the keys in \((20,26]\) move from node \(30\) to node \(26\).
   \item \textbf{Node departure.} If node \(26\) leaves, its successor, node \(30\), takes over its range. We update the routing information whenever membership changes.
@@ -67,7 +97,7 @@ We can give individual clients additional guarantees while updates propagate.
 \end{itemize}
 
 \subsubsection{Server-Side Consistency}
-Let \(N\) be the number of replicas, \(W\) the number of acknowledgements required to complete a write, and \(R\) the number of replica responses required for a read.
+An application can configure three parameters to balance latency, throughput, availability, durability, and cost. Let \(N\) be the number of replicas, \(W\) the number of acknowledgements required to complete a write, and \(R\) the number of replica responses required for a read.
 
 For a fixed set of \(N\) replicas, if \(W+R>N\), every \textbf{read quorum} overlaps every \textbf{write quorum}. Hence, after a write completes, at least one of the \(R\) responses reflects the write or a later update. We still need to compare versions and resolve any conflicts.
 

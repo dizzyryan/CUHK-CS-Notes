@@ -1,6 +1,6 @@
 \section{Facebook Photo Storage}
 \subsection{Access Patterns}
-Facebook stores four \textbf{images} for each uploaded \textbf{photo}, namely the large, medium, small, and thumbnail versions. By October 2010, 65 billion photos occupied 20~PB as 260 billion images. Facebook served about one million images per second.
+Facebook stores four \textbf{images} for each uploaded \textbf{photo}, namely the large, medium, small, and thumbnail versions. By October 2010, Facebook had 65 billion photos. The corresponding 260 billion images occupied 20~PB, and Facebook served about one million images per second.
 
 A \textbf{content delivery network (CDN)} caches frequently requested content at geographically distributed locations. A browser obtains a web page containing image URLs and requests the images from the CDN. A cache hit avoids contacting the original storage server. However, the content provider has less control over when a cached copy expires.
 
@@ -83,7 +83,7 @@ Each RAID group tolerates two disk failures. Losing all three replicas can there
 \subsection{Erasure Coding}
 An \((n,k)\) \textbf{erasure code} divides the data into \(k\) blocks and generates \(n-k\) parity blocks. We distribute the \(n\) blocks of a \textbf{stripe} across \(n\) nodes. With the codes considered here, any \(k\) blocks suffice to recover the original data, so we can tolerate any \(n-k\) block failures.
 
-For example, a \((4,2)\) code stores \(A,B,A+B,A+2B\) on four nodes using suitable finite field arithmetic. If we lose \(A\) and \(B\), subtracting \(A+B\) from \(A+2B\) gives \(B\). We can then recover \(A\) from \(A+B\).
+For example, a \((4,2)\) code stores \(A,B,A+B,A+2B\) on four nodes using suitable \textbf{Galois field} arithmetic. If we lose \(A\) and \(B\), subtracting \(A+B\) from \(A+2B\) gives \(B\). We can then recover \(A\) from \(A+B\).
 
 We can also encode using only bitwise XOR. Splitting each data block into two parts gives the following example, where \(+\) denotes XOR.
 \begin{center}

@@ -40,7 +40,7 @@ Servers share CPUs, disks, switches, and file systems. Queueing, background daem
   \item \textbf{Service classes.} Distinguish classes of requests and schedule them separately at a higher level.
   \item \textbf{Head-of-line blocking.} A long request at the front of a queue delays short requests behind it. Divide the long request into smaller pieces and interleave them with other requests.
   \item \textbf{Background activities.} Synchronize disruptive work across servers. Otherwise, different servers may be busy at different times, delaying many requests that need responses from all of them.
-  \item \textbf{Caching.} Caching data on slow nodes helps on a hit. Unless the whole working set fits in the cache, a request may still have to wait for a slow node.
+  \item \textbf{Caching.} A cache hit lets us bypass the slow node holding the data. Unless the whole working set fits in the cache, a request may still have to wait for a slow node.
 \end{itemize}
 
 \subsection{Tail-Tolerant Techniques}

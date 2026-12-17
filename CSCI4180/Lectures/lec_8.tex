@@ -44,7 +44,7 @@ In the Dropbox example, the client divides each file into chunks of up to 4~MB, 
 Suppose we have uploaded a C program consisting of \(n\) fixed-size chunks.
 \begin{itemize}
   \item Correcting \texttt{tummy} to \texttt{dummy} changes one byte. The file still has \(n\) chunks and only the chunk containing that byte needs to be uploaded if its new contents are absent.
-  \item Inserting \texttt{\#include <stdio.h>} at the beginning shifts the remaining bytes. Depending on the space left in the last chunk and the length of the insertion, the file may have more chunks. Even if the number stays the same, nearly every chunk may now have a different fingerprint.
+  \item Inserting \texttt{\#include <stdio.h>} at the beginning shifts the remaining bytes. The file still has \(n\) chunks if the unused space in the last chunk accommodates the extra bytes, and \(n+1\) otherwise. In either case, nearly every chunk may now have a different fingerprint.
 \end{itemize}
 
 \textbf{Variable-size chunking} determines boundaries from the contents. An insertion changes the data near the insertion point, but we can identify the same boundaries again once we reach unchanged data.
@@ -119,6 +119,6 @@ A long run of zeros gives a fingerprint of zero for every all-zero window. The l
 \subsection{Deduplication Effectiveness}
 The benefit of finer granularity depends on the workload. In a study of 52 virtual disk images, fixed-size chunking actually eliminated more redundancy than variable-size chunking.
 
-In a four-week study of desktop backups covering 40~TB and 200 million files, deduplicating across more file systems generally increased space savings. For the full collection, whole-file deduplication saved nearly half the space. The best chunking scheme improved the savings by less than 20 percentage points.
+In a four-week study of desktop backups covering 40~TB and 200 million files, deduplicating across more file systems generally increased space savings. For the full collection, whole-file deduplication saved about \(47\%\) of the space, compared with about \(68\%\) for Rabin fingerprinting with an average chunk size of 8~KB. Reducing the average chunk size from 64~KB to 8~KB improved the savings by only a few percentage points.
 
 Rabin fingerprinting also helps identify recurring traffic patterns for worm detection and network redundancy elimination. In the latter case, we can send a short reference in place of data already available at the receiver.
