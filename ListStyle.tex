@@ -1,6 +1,6 @@
 % Shared code-listing colors, defaults, and language definitions.
 % Loaded by header.tex after xcolor and Math.tex.
-% Public names: commandline, iPython, OCaml, iC, and the DOS style.
+% Public names: commandline, iPython, OCaml, iC, iJava, and the DOS style.
 \usepackage{listings}
 \usepackage[utf8]{inputenc}
 \usepackage[english]{babel}
@@ -284,6 +284,36 @@
         {ç}{{\c c}}1 {Ç}{{\c C}}1 {ø}{{\o}}1 {å}{{\r a}}1 {Å}{{\r A}}1
         {€}{{\EUR}}1 {£}{{\pounds}}1,%
     %
+    identifierstyle=\color{lst@ident}\ttfamily,
+    commentstyle=\itshape\color{lst@cmt}\ttfamily,
+    stringstyle=\color{lst@str}\ttfamily,
+    keywordstyle=\bfseries\color{lst@kw}\ttfamily,
+    keywordstyle=[2]\color{lst@kw2}\ttfamily,
+    basicstyle=\small\ttfamily,
+    backgroundcolor=\color{lst@bg},
+    rulecolor=\color{lst@accent},
+    frame=l,
+    framerule=2pt,
+    framesep=6pt,
+    xleftmargin=12pt,
+    numbers=left,
+    numbersep=10pt,
+    numberstyle=\footnotesize\color{lst@num},
+    keepspaces=true,
+    showspaces=false,
+    showstringspaces=false,
+    tabsize=4,
+}
+
+% Java language definition
+% ----------------------------------------------------------------------------
+% Inherit Java keywords, comments, strings, and character literals from listings.
+% Usage: \begin{lstlisting}[language=iJava]
+\lstdefinelanguage{iJava}[]{Java}{
+    morekeywords={var,record,sealed,permits,yield},%
+    % Common standard-library types
+    morekeywords=[2]{String,Object,Class,System,Math,Boolean,Byte,Character,Short,Integer,Long,Float,Double,Number,StringBuilder,StringBuffer,Exception,RuntimeException,Throwable,Iterable,Iterator,Collection,Collections,List,ArrayList,LinkedList,Map,HashMap,Set,HashSet,Arrays,Optional,Stream,Scanner},%
+    sensitive=true,%
     identifierstyle=\color{lst@ident}\ttfamily,
     commentstyle=\itshape\color{lst@cmt}\ttfamily,
     stringstyle=\color{lst@str}\ttfamily,
