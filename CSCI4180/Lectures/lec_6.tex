@@ -1,292 +1,218 @@
-\section{PageRank}
+\chapter{Cloud Storage}
+\section{Key-Value Stores}
 \subsection{Overview}
-In the \textbf{random surfer model}, a user starts at a random web page. At each step, the surfer either follows a randomly chosen outgoing link or jumps directly to a page chosen uniformly at random.
+Storage systems include file systems, key-value stores, object stores, table storage, and block storage. They differ in how they organize and identify data and in the typical size of the items they store.
 
-\textbf{PageRank} measures the importance of a page by the long-run fraction of visits it receives from the random surfer. The PageRank values form a probability distribution over all pages. Google has used PageRank as one of its search ranking signals.
+A file system organizes files into a hierarchy of directories and subdirectories, making it easy to group related files. A key-value store resembles a hash table in that we look up a value by its key. Object stores offer a similar interface and often store large objects.
 
-PageRank is \textbf{query-independent}. A page's score depends on which pages link to it and how much of their own PageRank they pass on. Earlier ranking methods based on term frequency alone were easy to manipulate by repeating a query term.
+HDFS stores large datasets across many machines, and MapReduce processes them in batches. For \textbf{real-time random access}, we need to locate, read, and update individual records efficiently.
 
-\begin{center}
-\begin{tikzpicture}[
-    vertex/.style={circle, draw, minimum size=0.8cm},
-    greenNode/.style={vertex, fill=green!40},
-    yellowNode/.style={vertex, fill=yellow!60},
-    link/.style={->, >=stealth, thick, shorten >=2pt, shorten <=2pt}
-]
-    % Green nodes
-    \node[greenNode] (g1) at (0.5,5) {};
-    \node[greenNode] (g2) at (1,3.5) {};
-    \node[greenNode] (g3) at (0,2.5) {};
-    \node[greenNode] (g4) at (0.5,1) {};
-    \node[greenNode] (g5) at (3,0) {};
-    \node[greenNode] (g6) at (10,0.5) {};
+A file system generally treats a file as a sequence of bytes. A database running on top of it can interpret the contents as records and index them for fast access.
 
-    % Yellow nodes
-    \node[yellowNode] (t1) at (3,4.5) {\(t_1\)};
-    \node[yellowNode] (t2) at (3.5,2.5) {\(t_2\)};
-    \node[yellowNode] (tn) at (6.5,1) {\(t_n\)};
+\subsubsection{Relational Databases}
+A \textbf{relational database management system (RDBMS)} provides a relational model with schemas, a powerful and flexible query language (SQL), and a rich ecosystem of tools. It supports transactions with the \textbf{ACID} properties of atomicity, consistency, isolation, and durability.
 
-    % Target node
-    \node[vertex, fill=pink] (X) at (9,3.5) {\(x\)};
+Commercial RDBMSs can run on multiple machines. Even with a distributed file system, scaling a traditional RDBMS to very large datasets can be difficult or expensive. The database layer can also make low-level storage optimizations harder to implement.
 
-    \node at (5,1.5) {\Large\(\cdots\)};
+\subsubsection{Two-Phase Commit}
+We can partition tables so that many transactions run on a single machine. Transactions spanning multiple machines are harder to coordinate because of communication delays and possible failures.
 
-    % Directed edges
-    \foreach \src/\dst in {
-        t1/g1, t1/g2, t1/X,
-        t2/g3, t2/g4, t2/X,
-        tn/g5, tn/g6, tn/X%
-    }{
-        \draw[link] (\src) -- (\dst);
-    }
-\end{tikzpicture}
-\end{center}
+In \textbf{two-phase commit (2PC)}, participants may vote differently, but they must all commit or all abort. Here, the client that starts the transaction acts as the \textbf{coordinator}, and the processes that carry it out are the \textbf{participants}.
 
-Suppose pages \(t_1,\dots,t_n\) link to page \(x\). Let \(C(t)\) be the out-degree of page \(t\), \(N\) the total number of pages, and \(\alpha\) the probability of a random jump. If every page has at least one outgoing link, the PageRank of \(x\) satisfies
-\[
-  \operatorname{PR}(x) = \frac{\alpha}{N}
-  + (1-\alpha)\sum_{i=1}^{n}\frac{\operatorname{PR}(t_i)}{C(t_i)}.
-\]
 \begin{itemize}[nosep]
-  \item \textbf{Random jump.} With probability \(\alpha\), the surfer goes directly to a page, as when entering a URL. Each page has probability \(1/N\) of being chosen, so the contribution to \(x\) is \(\alpha/N\).
-  \item \textbf{Following a link.} With probability \(1-\alpha\), the surfer follows a link. Each page \(t_i\) divides its contribution equally among its \(C(t_i)\) outgoing links.
+  \item \textbf{Phase 1a.} The coordinator sends a \texttt{VOTE-REQUEST} (also called a pre-write) to all participants.
+  \item \textbf{Phase 1b.} Each participant either sends \texttt{VOTE-COMMIT} or sends \texttt{VOTE-ABORT} and aborts locally.
+  \item \textbf{Phase 2a.} The coordinator sends \texttt{GLOBAL-COMMIT} to all participants if every vote is \texttt{VOTE-COMMIT}. Otherwise, it sends \texttt{GLOBAL-ABORT}.
+  \item \textbf{Phase 2b.} Participants that voted to commit wait for and follow the global decision.
 \end{itemize}
 
-PageRank can also be manipulated. A \textbf{spider trap} can lead a crawler through an endless chain of generated pages. If all these pages link to the same target, they can inflate its PageRank. We assume honest users in the following discussion.
+We assume that every node has persistent storage and a \textbf{write-ahead log (WAL)} that is never permanently lost. Each node records changes in the log before writing the modified data to persistent storage. Keeping the log only in volatile memory would violate this assumption.
 
-\subsection{Simplified PageRank}
-First, assume there are no random jumps (\(\alpha=0\)) and no \textbf{dangling nodes}, i.e., pages with no outgoing links.
+Writing the log to disk adds latency. The protocol is also \textbf{blocking}. If the coordinator fails, participants that voted to commit may be unable to proceed until they learn the outcome.
 
-We compute PageRank iteratively using local operations.
+\subsubsection{NoSQL}
+Many \textbf{NoSQL} (Not Only SQL) systems distribute and replicate data across servers to scale simple operations horizontally. They typically offer a simple interface, support flexible schemas, and make efficient use of distributed indexes and RAM. Some provide weaker guarantees for concurrent transactions than traditional RDBMSs.
+
+We can classify NoSQL databases by their data models.
+\begin{itemize}[nosep]
+  \item \textbf{Key-value databases.} Voldemort follows the design of Amazon's Dynamo.
+  \item \textbf{Wide-column databases.} HBase and Apache Cassandra use a column-family model inspired by Google's BigTable.
+  \item \textbf{Document databases.} Apache CouchDB and MongoDB represent objects as JSON or JSON-like documents.
+  \item \textbf{Graph databases.}
+\end{itemize}
+
+\subsection{Key-Value Stores}
+A \textbf{key-value store} associates each key with a value. Keys are typically integers, strings, or sequences of raw bytes. Values can be simple, such as integers and strings, or more complex, such as JSON documents and HTML fragments.
+
+A key-value store supports two basic operations.
+\begin{itemize}[nosep]
+  \item \texttt{Get} retrieves the value associated with a key.
+  \item \texttt{Put} sets the value associated with a key.
+\end{itemize}
+Some stores also support \texttt{Multi-get}, \texttt{Multi-put}, and range queries.
+
+\subsection{BigTable}
+Google developed \textbf{BigTable} as a flexible, high-performance distributed storage system for managing structured data at scale. Many Google products work with large amounts of semi-structured data, including user preferences, web page contents, and crawl metadata. Google manages billions of URLs, often with multiple versions of each page.
+
+\subsubsection{Design Goals}
+Asynchronous processes continually update different parts of the data. Applications need access to the latest values and may also need to examine changes over time. These workloads require high read and write rates, efficient scans of entire datasets or selected subsets, and efficient one-to-one and one-to-many joins across large datasets.
+
+BigTable is designed as a distributed, persistent, fault-tolerant \textbf{multilevel map}. We can scale the system by adding or removing servers dynamically. BigTable is also \textbf{self-managing} and automatically adjusts to load imbalances.
+
+\subsubsection{Data Model}
+BigTable resembles a database but does not support the full relational model. Row and column keys can be arbitrary strings. Clients can influence data locality through careful schema design.
+
+A row key, a column key, and a timestamp together identify a value.
+\[
+  \texttt{(row: string, column: string, time: int64)} \to \texttt{string}.
+\]
+
+In the \textbf{WebTable} example, each row represents a web page. Columns store attributes of the page, such as its contents and the anchor text of links pointing to it.
+
+\begin{itemize}
+  \item \textbf{Rows.} Each read or write under a single row key is atomic. BigTable sorts rows lexicographically by key and dynamically partitions them into contiguous ranges called \textbf{tablets}.
+
+  In WebTable, the row key is the URL with the components of the host name in reverse order. Sorting by this key keeps pages from the same domain together, even across subdomains.
+
+  \item \textbf{Columns.} A column key has the form \texttt{family:qualifier}. We define a small number of \textbf{column families} in advance, and each family can contain an unbounded number of columns. Column families provide hints about data locality. For example, the \texttt{anchor} family groups the columns containing anchor text.
+
+  \item \textbf{Timestamps.} A 64-bit integer timestamp distinguishes different versions of the value stored at a given row and column.
+\end{itemize}
+
+\subsubsection{Building Blocks}
+The \textbf{Google File System (GFS)} provides reliable, scalable storage for BigTable's log and data files. BigTable uses \textbf{Chubby} for distributed coordination and the \textbf{SSTable} file format for key-value pairs.
+
+\subsubsection{Chubby}
+On a single machine, threads can use an exclusive lock to take turns accessing a shared resource. Chubby is a \textbf{distributed lock service} that allows cooperating processes on different machines to do the same.
+
+Chubby has five active replicas. They elect one replica as the master to serve requests. Chubby uses \textbf{Paxos} to keep its replicas consistent despite failures.
+
+Each Chubby file or directory can serve as a lock. Reads and writes to a file are atomic. Each client maintains a session with Chubby. When the session expires, the client loses its locks and open handles.
+
+BigTable uses Chubby to discover tablet servers and locate the root tablet during bootstrapping. It also stores schema information and access control lists in Chubby.
+
+\subsubsection{SSTables}
+An \textbf{SSTable} is a persistent, ordered map from keys to values. BigTable stores it in GFS as a file that is \textbf{immutable} once written. The file consists of a sequence of data blocks and a block index. The entire file can be mapped into memory.
+
+\begin{itemize}[nosep]
+  \item \textbf{Key lookup.} We use binary search on the block index to find the block that may contain the key, then search that block for the corresponding value.
+  \item \textbf{Range query.} Since the entries are sorted by key, we can scan consecutive entries to retrieve all key-value pairs in a given range.
+\end{itemize}
+
+\subsubsection{Tablets}
+BigTable dynamically partitions a table such as WebTable into \textbf{tablets}, each covering a contiguous range of row keys. The ranges of different tablets in the same table do not overlap. A tablet can be backed by several SSTables, and different tablets can share an SSTable.
+
+A tablet is the unit of distribution and load balancing. If a tablet server becomes overloaded, some of its tablets can be reassigned to other servers.
+
+\subsubsection{Architecture and Tablet Assignment}
+BigTable uses a single-master architecture similar to that of MapReduce. Each tablet is assigned to at most one tablet server at a time.
+
+\begin{itemize}
+  \item The \textbf{BigTable master} detects when tablet servers join or become unavailable. It tracks live servers, tablet assignments, and unassigned tablets. It balances the load by assigning tablets to servers. It also initiates tablet creation, deletion, and merging and handles garbage collection and schema changes.
+  \item Each \textbf{tablet server} typically manages 10--1,000 tablets, each 100--200~MB by default. It holds an exclusive lock on its own file in Chubby, handles read and write requests, and splits tablets that grow too large.
+\end{itemize}
+
+\subsubsection{Tablet Location}
+GFS and HDFS provide access to files. To look up a record by key, BigTable first needs to locate the tablet containing the corresponding row. It uses a three-level hierarchy similar to a \(\mathrm{B}^{+}\)-tree.
+
 \begin{enumerate}[nosep]
-  \item Assign initial PageRank values, for example by giving every page an equal share.
-  \item At iteration \(i\), each page divides its current PageRank \(\operatorname{PR}_i\) equally among its outgoing links.
-  \item Each destination page sums the contributions from its incoming links to obtain \(\operatorname{PR}_{i+1}\).
-\end{enumerate}
-Repeat the last two steps until the stopping criterion is met.
-
-The following example shows two iterations starting from equal PageRank values. We truncate the displayed values to three decimal places.
-
-\begin{center}
-\resizebox{0.96\linewidth}{!}{%
-\begin{tikzpicture}[
-    x=.01cm, y=-.01cm,
-    inner sep=0pt,
-    vertex/.style={
-        circle,
-        minimum size=3.2mm,
-        line width=1.3pt,
-        fill=#1!45,
-        draw=#1!45!white!75!black
-    },
-    arrow/.style={
-        line width=.65pt,
-        -{Straight Barb[length=5pt,width=5pt]}
-    }
-]
-
-\foreach \dx/\dy/\ra/\rb/\rc/\rd/\re in {
-    0/0/0.2/0.2/0.2/0.2/0.2,
-    766/0/0.066/0.166/0.166/0.3/0.3,
-    0/583/0.066/0.166/0.166/0.3/0.3,
-    766/583/0.1/0.133/0.183/0.2/0.383}{
-
-    \begin{scope}[shift={(\dx,\dy)}]
-
-        \node[vertex=orange]
-            (v1) at (171,182) {};
-        \node[vertex=blue!40!cyan]
-            (v2) at (478,101) {};
-        \node[vertex=green!50!lime]
-            (v3) at (640,358) {};
-        \node[vertex=magenta!60!red]
-            (v4) at (203,473) {};
-        \node[vertex=yellow]
-            (v5) at (381,311) {};
-
-        \foreach \src/\dst in {
-            1/2,1/4,2/3,3/4,4/5,5/1,5/3}
-            \draw[arrow] (v\src) -- (v\dst);
-
-        \draw[arrow] (v2.224) -- (v5.86);
-        \draw[arrow] (v5.44) -- (v2.266);
-
-        \node at (149,142)
-            {$\boldsymbol{n_1}$ (\ra)};
-        \node[anchor=west] at (472,61)
-            {$\boldsymbol{n_2}$ (\rb)};
-        \node[anchor=west] at (664,374)
-            {$\boldsymbol{n_3}$ (\rc)};
-        \node at (208,513)
-            {$\boldsymbol{n_4}$ (\rd)};
-        \node[anchor=west] at (369,358)
-            {$\boldsymbol{n_5}$ (\re)};
-
-    \end{scope}
-}
-
-\foreach \iter/\dy/\wOne/\wTwo/\wThree/\wFour/\wFive in {
-    1/0/0.1/0.1/0.2/0.2/0.066,
-    2/583/0.033/0.083/0.166/0.3/0.1}{
-
-    \begin{scope}[shift={(0,\dy)}]
-
-        % Iteration heading
-        \node[anchor=west]
-            at (44,58) {Iteration \iter};
-
-        % Contributions from n1
-        \node[orange!68!black,anchor=west]
-            at (242,127) {\wOne};
-        \node[orange!68!black,anchor=east]
-            at (168,231) {\wOne};
-
-        % Contributions from n2
-        \node[blue!40!cyan!74!black,anchor=east]
-            at (435,150) {\wTwo};
-        \node[blue!40!cyan!74!black,anchor=west]
-            at (515,130) {\wTwo};
-
-        % Contribution from n3
-        \node[green!49!black,anchor=east]
-            at (640,407) {\wThree};
-
-        % Contribution from n4
-        \node[magenta!50!red!78!black,anchor=east]
-            at (261,399) {\wFour};
-
-        % Contributions from n5
-        \node[yellow!45!black]
-            at (295,305) {\wFive};
-        \node[yellow!45!black,anchor=west]
-            at (420,274) {\wFive};
-        \node[yellow!45!black,anchor=west]
-            at (451,303) {\wFive};
-
-    \end{scope}
-}
-\end{tikzpicture}%
-}
-\end{center}
-
-\subsubsection{PageRank in MapReduce}
-For large graphs, we can distribute the computation using the same pattern as in the shortest-path algorithm. Each job performs one iteration, and the node record stores the current PageRank and the adjacency list.
-\begin{enumerate}[nosep]
-  \item \textbf{Map.} Emit the node record to preserve the graph structure. For each outgoing link, emit the corresponding share of PageRank with the destination node ID as the key.
-  \item \textbf{Shuffle and sort.} Group the node record and all incoming contributions by destination node ID.
-  \item \textbf{Reduce.} Recover the node record and set its PageRank to the sum of incoming contributions.
+  \item A file in Chubby gives the location of the \textbf{root tablet}, which stores the locations of the other metadata tablets.
+  \item Each \textbf{metadata tablet} at the second level stores the locations of the user tablets for a range of row keys.
+  \item We look up the record in the \textbf{user tablet} whose range contains the row key.
 \end{enumerate}
 
-\begin{algorithm}[H]
-    \DontPrintSemicolon
-    \SetNlSty{textnormal}{}{:}
-    \SetArgSty{textnormal}
-    \SetFuncSty{textsc}
-    \SetFuncArgSty{textnormal}
-    \SetCommentSty{textnormal}
-    \renewcommand{\ProgSty}{\textnormal}
-
-    \SetKwProg{Class}{class}{}{}
-    \SetKwProg{Method}{method}{}{}
-    \SetKwFor{ForAll}{for all}{do}{}
-    \SetKwFunction{Emit}{Emit}
-    \SetKwFunction{IsNode}{IsNode}
-    \SetKwComment{Note}{\(\triangleright\) }{}
-    \caption{Simplified PageRank with MapReduce}
-
-    \Class{\textsc{Mapper}}{
-      \Method{\textsc{Map}(nid \(n\), node \(N\))}{
-        \(p \gets N.\text{\textsc{PageRank}} /
-        \lvert N.\text{\textsc{AdjacencyList}} \rvert\)\;
-        \Emit{nid \(n\), \(N\)}
-        \Note*[r]{Pass along graph structure}
-        \ForAll{nid \(m \in N\).\textsc{AdjacencyList}}{
-          \Emit{nid \(m\), \(p\)}
-          \Note*[r]{Pass PageRank mass to neighbors}
-        }
-      }
-    }
-
-    \BlankLine
-    \stepcounter{algocfproc}
-    \setcounter{AlgoLine}{0}
-
-    \Class{\textsc{Reducer}}{
-      \Method{\textsc{Reduce}(nid \(m\), \([x_1, x_2, \dots]\))}{
-        \(M \gets \emptyset,\quad s \gets 0\)\;
-        \ForAll{value \(x \in [x_1, x_2, \dots]\)}{
-          \eIf{\IsNode{\(x\)}}{
-            \(M \gets x\)
-            \Note*[r]{Recover graph structure}
-          }{
-            \(s \gets s + x\)
-            \Note*[r]{Sum incoming PageRank contributions}
-          }
-        }
-        \(M\).\textsc{PageRank} \(\gets s\)\;
-        \Emit{nid \(m\), node \(M\)}\;
-      }
-    }
-\end{algorithm}
-
-\subsection{Complete PageRank}
-A dangling node has no outgoing links through which to distribute its PageRank. In each iteration, the first pass sums the incoming link contributions for each page. Let \(p\) be this sum for a given page and \(m\) the total PageRank held by dangling nodes at the start of the iteration. This mass is missing from the first-pass totals.
-
-A second pass redistributes \(m\) uniformly across the \(\lvert G\rvert\) pages and accounts for random jumps. The updated PageRank of the page is
-\[
-  p' = \frac{\alpha}{\lvert G\rvert}
-  + (1-\alpha)\left(\frac{m}{\lvert G\rvert}+p\right).
-\]
-We use the updated values as input to the next iteration.
-
-\subsubsection{Stopping Criteria}
-\begin{itemize}[nosep]
-  \item \textbf{Stable values.} Stop when the change in each PageRank value falls below a chosen tolerance, allowing for rounding errors.
-  \item \textbf{Stable rankings.} If only the order of the pages matters, stop when it is unchanged between iterations.
-  \item \textbf{Fixed number of iterations.} Stop after a preset number of iterations, even if the values have yet to converge.
-\end{itemize}
-As web pages and links change over time, PageRank needs to be recomputed periodically.
-
-\section{From MapReduce to Spark}
-MapReduce simplifies large-scale data analysis on clusters where machines may fail. Some workloads repeatedly use the same data.
-\begin{itemize}[nosep]
-  \item \textbf{Iterative and multi-stage applications} include machine learning and graph processing.
-  \item \textbf{Interactive ad hoc queries} often operate on the same subset of data.
+\subsubsection{Tablet Serving}
+\begin{itemize}
+  \item \textbf{Writes.} The tablet server first records the update in the \textbf{commit log} for crash recovery. It then applies the update to the \textbf{memtable}, which keeps recent updates sorted by key in memory. The server later flushes the memtable to a new SSTable in GFS.
+  \item \textbf{Reads.} The tablet server looks up the requested key in a \textbf{merged view} of the memtable and the relevant SSTables. Keeping recent updates in memory benefits workloads that frequently read data soon after writing it.
 \end{itemize}
 
-Successive MapReduce jobs typically share data through stable storage such as HDFS. One job writes its results to HDFS, and the next reads them back. This is reliable, but repeated disk I/O is expensive.
-
-Spark can keep reusable data in memory across the cluster. If a worker fails, the data held only in that worker's memory is lost. The challenge is to make distributed memory both efficient and fault-tolerant.
-
-Many in-memory storage systems, such as databases, support fine-grained updates to individual records. Replicating data or logging each update across machines for fault tolerance can take \(10\) to \(100\) times as long as a local memory write.
-
-\subsection{Resilient Distributed Datasets}
-A \textbf{resilient distributed dataset (RDD)} is a read-only, partitioned collection of records. We derive new RDDs through coarse-grained, deterministic transformations. This suits parallel algorithms that apply the same operation to many records.
-
-An RDD's \textbf{lineage} records its input dependencies and the transformations used to build it. A single lineage entry can describe an operation on many records. If a partition is lost, Spark can reconstruct it without a replica by replaying the transformations on the required input partitions. When no failure occurs, there is no recovery work.
-
-\subsection{Spark}
-Spark aims to support several programming models in one framework while retaining MapReduce's fine-grained fault tolerance.
-\begin{itemize}[nosep]
-  \item \textbf{Dataflow models} include MapReduce, Dryad, and SQL.
-  \item \textbf{Models for iterative applications} include BSP (Pregel), iterative MapReduce (HaLoop), and bulk incremental processing.
+\subsubsection{Compaction}
+\begin{itemize}
+  \item \textbf{Minor compaction} flushes the memtable to a new SSTable. This frees memory and reduces the amount of log data to replay on restart.
+  \item \textbf{Merging compaction} combines the memtable and a few SSTables into a new SSTable, reducing the number of SSTables.
+  \item \textbf{Major compaction} merges the tablet's data into a single SSTable. It keeps only live data, discarding deleted values and the corresponding deletion records.
 \end{itemize}
-The framework can also accommodate new programming models.
-
-Spark is written primarily in Scala for conciseness and efficiency. It supports Scala, Python, R, and Java. Its interactive Scala shell lets users query large datasets.
-
-\subsubsection{Spark Programming Interface}
-A developer writes a driver program that connects to a cluster of workers. There are two types of RDD operations.
-\begin{itemize}[nosep]
-  \item \textbf{Transformations} return a new RDD. Examples include \texttt{map}, \texttt{filter}, and \texttt{join}.
-  \item \textbf{Actions} return results to the driver or write data to storage. Examples include \texttt{reduce}, \texttt{count}, \texttt{collect}, and saving data to a file.
-\end{itemize}
-
-Spark evaluates transformations \textbf{lazily}, delaying computation until an action requires the result. This allows Spark to pipeline transformations. Developers can control each RDD's \textbf{partitioning} across workers and its \textbf{persistence} in memory or on disk.
 
 \subsubsection{Performance Evaluation}
-The comparison involved Hadoop, HadoopBinMem (Hadoop with in-memory HDFS), and Spark.
+The benchmark measures \textbf{aggregate throughput} in values read or written per second.
 \begin{itemize}
-  \item \textbf{First iteration.} All three systems loaded data from HDFS. Spark was faster than Hadoop in part because it avoided delays associated with Hadoop's heartbeat mechanism. HadoopBinMem was slowest because it ran an extra MapReduce job to convert the data to binary records and write them to in-memory HDFS.
-  \item \textbf{Later iterations.} Spark was considerably faster because it reused intermediate data in memory. Compared with HadoopBinMem, Spark incurred less overhead from the Hadoop software stack and HDFS and spent less time deserializing binary records into Java objects.
+  \item \textbf{Scans} had the highest throughput because each scan retrieves a batch of key-value pairs.
+  \item \textbf{Random reads from memory} also achieved high throughput. The tablet server could return data directly from memory, avoiding a read from GFS.
+  \item \textbf{Random writes} achieved throughput comparable to sequential writes. The memtable buffers updates in key order, so the tablet server can write them sequentially to an SSTable even when the keys arrive in random order.
+  \item \textbf{Random reads from disk} had the lowest throughput because the requested data could be scattered across the disk.
 \end{itemize}
+
+\subsubsection{Scalability}
+Throughput generally increases as we add tablet servers, but scaling can be \textbf{sublinear}. Multiplying the number of servers by \(n\) does not guarantee an \(n\)-fold increase in throughput.
+
+\begin{itemize}
+  \item \textbf{Resource contention.} Competition with other processes for CPU time and network bandwidth can leave some tablet servers overloaded and others underutilized.
+  \item \textbf{Load imbalance.} Reassigning tablets to balance the load can incur extra disk and network I/O. By the time rebalancing finishes, the load may have changed, requiring further reassignments.
+\end{itemize}
+
+\subsubsection{Summary}
+BigTable can serve as both a data source and a data sink for MapReduce. Other applications include Google's web crawl, Google Earth, and Google Analytics.
+
+\begin{itemize}[nosep]
+  \item \textbf{Fault tolerance is difficult.} Failures can arise from clock skew, unresponsive machines, and bugs in Chubby.
+  \item \textbf{Keep the design simple.} We should understand how a feature will be used before adding it. For many of these applications, single-row transactions appear to be sufficient.
+\end{itemize}
+
+\subsection{HBase}
+\textbf{HBase} is an open-source distributed database modeled on BigTable. Its storage files, called \textbf{HFiles}, play the same role as BigTable's SSTables. Each key-value pair is encoded as a byte array.
+
+\subsubsection{Data Model and Implementation}
+HBase organizes data into tables of rows and columns. A \textbf{row key}, represented as a byte array, identifies each row. Columns are grouped into \textbf{column families}, and a \textbf{qualifier} identifies a column within its family. HBase partitions each table into \textbf{regions} by row key.
+
+An HBase cluster has a master and multiple \textbf{RegionServers}. HBase uses \textbf{ZooKeeper} for distributed locking.
+
+Earlier versions of HBase used a hierarchy similar to a \(\mathrm{B}^{+}\)-tree to locate regions. The \texttt{-ROOT-} table stored the locations of the \texttt{.META.} regions, which in turn stored the locations of user table regions.
+
+\begin{itemize}[nosep]
+  \item \textbf{Writes.} The RegionServer first appends the update to the \textbf{commit log}, then buffers it in the \textbf{MemStore} for the relevant column family.
+  \item \textbf{Reads.} The RegionServer first checks the MemStore for recent updates and consults HFiles as needed.
+\end{itemize}
+
+\subsubsection{Operating Modes}
+\begin{itemize}[nosep]
+  \item \textbf{Standalone mode} is the default. HBase uses the local file system and runs all its daemons and a local ZooKeeper instance in the same JVM.
+  \item \textbf{Distributed mode} uses HDFS and can be either pseudo-distributed or fully distributed.
+\end{itemize}
+
+\subsubsection{HBase and MapReduce}
+For batch processing, a MapReduce job can use HBase as a data source, a data sink, or both. When reading from HBase, the job splits its input along region boundaries so that each map task processes data from a single region.
+
+For low-latency reads and writes of individual records, we access HBase directly.
+
+\subsubsection{HBase and Relational Databases}
+HBase emphasizes horizontal scalability and organizes storage by \textbf{column family}. Within each region, each column family has its own store. In distributed mode, the store's HFiles reside in HDFS.
+
+Traditional RDBMSs typically use a fixed schema and a \textbf{row-oriented} layout. They are a good fit for applications that handle small to moderate data volumes and require strong consistency and complex queries.
+
+\subsubsection{Row-Oriented and Column-Oriented Storage}
+Consider a query that retrieves only column~2 of the following table. We compare the number of logical reads for two storage layouts.
+
+\begin{table}[H]
+  \centering
+  \begin{tabular}{lccc}
+    \toprule
+          & Column 1 & \textbf{Column 2} & Column 3 \\
+    \midrule
+    Row 1 & 1  & \textbf{2}  & 3  \\
+    Row 2 & 4  & \textbf{5}  & 6  \\
+    Row 3 & 7  & \textbf{8}  & 9  \\
+    Row 4 & 10 & \textbf{11} & 12 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{Row-oriented storage.} Storing the fields of a row together makes it easy to read, insert, or update a complete record. The values in column~2 are separated by other fields. In this example, we need \textbf{four reads}, one per row, and also retrieve the unneeded values in columns~1 and~3.
+
+  \item \textbf{Column-oriented storage.} Here, each of the two \textbf{row splits} contains two consecutive rows. Within each split, values from the same column are stored together. We can skip columns~1 and~3 and retrieve column~2 in \textbf{two reads}. The first returns \(2\) and \(5\), and the second returns \(8\) and \(11\).
+
+  This layout suits read-intensive workloads that access only a few columns of a large dataset. For example, we can analyze the distribution of products sold by reading just the product column. Reading or writing a complete record may require multiple accesses.
+\end{itemize}
+
+Column-oriented storage can also improve \textbf{compression}. For example, a year column compresses well when many rows share the same year. Depending on the encoding, we can also sort and index compressed data efficiently.
