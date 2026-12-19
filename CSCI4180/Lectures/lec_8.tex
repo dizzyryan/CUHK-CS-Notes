@@ -120,12 +120,12 @@ For deduplication, we use Rabin fingerprints to determine \emph{where to cut} th
   \item Compute a \textbf{cryptographic hash} over each complete chunk and look up the hash in the fingerprint index to detect duplicates.
 \end{enumerate}
 
-Two windows can have the same Rabin fingerprint even if the chunks ending at those windows differ. The cryptographic hash of the entire chunk tells us \emph{which chunk to reuse}.
+Two windows can have the same Rabin fingerprint even if the chunks ending at those windows differ. We use the cryptographic hash of the entire chunk to look up \emph{which chunk to reuse}.
 
 \subsubsection{Choosing the Critical Value}
 We can also select an anchor point whenever the \textbf{least significant \(k\) bits} of the fingerprint are all zero. Here, \(0\) is the critical value for these \(k\) bits only. The remaining bits can have any value.
 
-Choosing zero makes the test simple. The binary representation of \(2^k-1\) ends in \(k\) ones. Taking the bitwise AND of \(p_s\) with this mask keeps the lowest \(k\) bits and clears all higher bits. We can therefore test whether \(p_s\bmod 2^k=0\) using a bitwise AND followed by a comparison with zero.
+Choosing zero makes the test simple. The binary representation of \(2^k-1\) consists of \(k\) ones. Taking the bitwise AND of \(p_s\) with this mask keeps the lowest \(k\) bits and clears all higher bits. The result is zero exactly when \(p_s\bmod 2^k=0\).
 
 Each of the \(k\) bits can be either \(0\) or \(1\), giving \(2^k\) possible bit patterns. Only one of them consists entirely of zeros. Assuming all the patterns are equally likely,
 \[
@@ -133,9 +133,11 @@ Each of the \(k\) bits can be either \(0\) or \(1\), giving \(2^k\) possible bit
     = \frac{\text{Number of matching patterns}}{\text{Number of possible patterns}}
     = \frac{1}{2^k}.
 \]
-Any other fixed \(k\)-bit pattern would give the same probability under this assumption. Since we advance the window by one byte at a time, we expect one anchor point per \(2^k\) bytes on average. The actual distance between consecutive anchor points varies.
+Any other fixed \(k\)-bit pattern would give the same probability under this assumption. Over \(2^k\) positions, the expected number of matches is \(2^k\times 1/2^k=1\). Since we advance the window by one byte at a time, the \textbf{average spacing} between anchor points is \(2^k\) bytes if we test every position. The actual spacing varies.
 
-For example, \texttt{0xFF} is \(11111111\) in binary. The test \texttt{(RFP \& 0xFF) == 0} selects a position if the last eight bits are \(00000000\). The probability of a match is \(1/256\), giving an average spacing of \(256\) bytes. Increasing \(k\) by one halves the probability of a match and doubles the average spacing.
+For example, let \(k=8\). The earlier choice of \(q=13\) gives only 13 possible fingerprints. Here, we need \(q\geq 256\) for all \(256\) patterns to be possible. The mask is \(2^8-1=255\), i.e., \texttt{0xFF} in hexadecimal or \texttt{11111111} in binary. The test \texttt{(RFP \& 0xFF) == 0} selects a position if the last eight bits are \texttt{00000000}. If all \(256\) patterns are equally likely, the probability of a match is \(1/256\), giving an average spacing of \(256\) bytes.
+
+Increasing \(k\) by one halves the probability of a match and doubles the average spacing.
 
 The window size \(m\) determines how many bytes we need to compute the first fingerprint. We can enforce a minimum chunk size by waiting until a full window is available in a new chunk and a maximum size by forcing a cut if no anchor point occurs. These limits affect the actual average chunk size.
 
